@@ -194,6 +194,10 @@ def cmd_status(args):
     for c in convs:
         by.setdefault(c.status, []).append(c)
     console.print()
+    stale = mgr.stale_ids()
+    if stale:
+        console.print(f"[yellow]stale IDE references[/] to {len(stale)} deleted conversation(s) → "
+                      "[bold]agcm clean[/] (with the IDE closed)")
     for s, (label, style) in STATUS_STYLE.items():
         items = by.get(s, [])
         console.print(f"[{style}]{label:8}[/] {len(items)}")
@@ -297,13 +301,13 @@ def cmd_delete(args):
     targets = pick(convs, args.refs)
     for c in targets:
         console.print(f"  {status_text(c)} [bold]{c.short}[/] {c.title}  [dim]{human(c.size)}[/]")
-    note = "" if args.no_safety_backup else " (a safety backup is written first)"
+    note = " (a backup of each is written first)" if args.backup_first else " — no backup is made"
     if not confirm(f"Permanently delete {len(targets)} conversation(s){note}?", args.yes):
         return 1
     results = []
     for c in targets:
         try:
-            results.append(mgr.delete(c, safety_backup=not args.no_safety_backup))
+            results.append(mgr.delete(c, backup_first=args.backup_first))
         except OpError as e:
             from .ops import Result
             results.append(Result(False, c.id, str(e)))
@@ -329,6 +333,22 @@ def cmd_revive(args):
             from .ops import Result
             results.append(Result(False, c.id, str(e)))
     return print_results(results)
+
+
+def cmd_clean(args):
+    mgr = make_manager(args)
+    console.print(mode_banner(mgr))
+    if mgr.running:
+        stale = mgr.stale_ids()
+        console.print(f"{len(stale)} stale IDE reference set(s) found; close {mgr.profile.name} and run "
+                      "[bold]agcm clean[/] again to remove the ones it holds in memory.")
+        if not stale:
+            return 0
+    try:
+        return print_results([mgr.clean_stale()])
+    except OpError as e:
+        console.print(f"[red]{e}[/]")
+        return 1
 
 
 def cmd_purge_ghosts(args):
@@ -396,8 +416,12 @@ def build_parser():
     s = sub.add_parser("delete", aliases=["rm"], help="delete conversations everywhere, the way the IDE does")
     s.add_argument("refs", nargs="+")
     s.add_argument("-y", "--yes", action="store_true")
-    s.add_argument("--no-safety-backup", action="store_true")
+    s.add_argument("--backup-first", action="store_true",
+                   help="write a backup of each conversation before deleting (off by default)")
     s.set_defaults(fn=cmd_delete)
+
+    s = sub.add_parser("clean", help="remove IDE references left by conversations deleted while the IDE was running")
+    s.set_defaults(fn=cmd_clean)
 
     s = sub.add_parser("revive", help="make conversations that exist on disk show up in the IDE again")
     s.add_argument("refs", nargs="*")

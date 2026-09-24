@@ -7,7 +7,7 @@ Two execution modes, chosen automatically:
            delete  -> DeleteCascadeTrajectory (the IDE's own delete), then sweep leftovers
            revive  -> LoadTrajectory, which makes the IDE list the conversation
   OFFLINE  the IDE is closed.
-           delete  -> remove files + index row + crumbs in state.vscdb
+           delete  -> remove files + index row + every IDE trace (crumbs.py)
            revive  -> write a sidebar row (saved from the backup, or rebuilt from the .db)
 
 If the IDE is running but its language server cannot be reached, index writes are
@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from . import archive, index as index_mod, inventory, live, models, profiles, wire
+from . import archive, crumbs, index as index_mod, inventory, live, models, profiles, wire
 from .convdb import read_meta
 
 
@@ -160,40 +160,125 @@ class Manager:
                       [f"previous index saved to {bdir}"] if bdir else [])
 
     # -- delete ----------------------------------------------------------------
-    def delete(self, conv, safety_backup=True, include_recordings_in_safety=True):
-        details = []
-        if safety_backup and conv.status != inventory.GHOST:
-            r = self.backup(conv, out_dir=self._dir("_safety"), include_recordings=include_recordings_in_safety,
-                            incremental=False, stable_name=False)
-            details.append(f"safety backup: {r.details[0]}")
+    def delete(self, conv, backup_first=False):
+        """Remove a conversation everywhere: files, IDE sidebar and every IDE-side trace.
 
-        if self.session:
+        No backup is made unless *backup_first* is requested explicitly.
+        """
+        cid = conv.id
+        details = []
+        if backup_first and conv.status != inventory.GHOST:
+            r = self.backup(conv, incremental=False, stable_name=False)
+            details.append(f"backup written: {r.details[0]}")
+
+        # 1. the IDE forgets it (live) — only for conversations the IDE actually knows
+        known_live = bool(conv.store) or bool(conv.in_live_sidebar)
+        if self.session and known_live:
             try:
-                self.session.delete(conv.id)
-                details.append("deleted through the IDE (DeleteCascadeTrajectory)")
+                self.session.delete(cid)
+                details.append("removed through the IDE (DeleteCascadeTrajectory)")
             except live.LiveError as e:
-                return Result(False, conv.id, f"IDE refused the delete: {e}", details)
-            gone = self._wait_sidebar(conv.id, False)
-            if gone is False:
-                details.append("warning: IDE still lists it; reload the window")
-        else:
+                return Result(False, cid, f"IDE refused the delete: {e}", details)
+            if self._wait_sidebar(cid, False) is False:
+                details.append("warning: IDE still lists it; reload the IDE window")
+        elif not self.session:
             self._require_index_write()
 
-        leftovers = []
-        for group, plist in self.profile.per_conversation_paths(conv.id).items():
+        # 2. every file and folder the conversation owns
+        removed_files, leftovers = 0, []
+        for plist in self.profile.per_conversation_paths(cid).values():
             for p in plist:
-                if os.path.lexists(p) and not archive.remove_path(p):
-                    leftovers.append(p)
+                if os.path.lexists(p):
+                    if archive.remove_path(p):
+                        removed_files += 1
+                    else:
+                        leftovers.append(p)
+        details.append(f"removed {removed_files} file/folder item(s) from {self.profile.data_dir}")
         if leftovers:
             details.append("could not remove (in use?): " + "; ".join(leftovers))
 
-        if not self.session:
+        # 3. IDE-side traces (sidebar row, review state, notifications, tabs, history)
+        details += self._purge_traces({cid})
+
+        # 4. prove it
+        residue = self.traces(cid)
+        pending = [t for t in residue if t.startswith("IDE ")]
+        hard = [t for t in residue if not t.startswith("IDE ")]
+        if hard:
+            details += [f"remaining: {t}" for t in hard]
+        elif pending:
+            details.append("remaining IDE references are cleaned automatically the next time this "
+                           "tool runs with the IDE closed (or run: agcm clean)")
+        else:
+            details.append("verified: no trace left on disk or in the IDE")
+        ok = not hard
+        return Result(ok, cid, "deleted" if ok else "partially deleted", details)
+
+    def _purge_traces(self, ids):
+        if not self.profile.index_kind == "statedb":
             idx = self.index()
-            idx.remove(conv.id)
-            bdir = idx.save(self._dir("_state"))
-            details.append(f"sidebar entry and IDE crumbs removed (previous index: {bdir})")
-        ok = not leftovers
-        return Result(ok, conv.id, "deleted" if ok else "partially deleted", details)
+            for cid in ids:
+                idx.remove(cid)
+            idx.save(self._dir("_state"))
+            return ["removed from the sidebar index"]
+        if not self.running:
+            index_mod.backup_file(self.profile.state_db, self._dir("_state"), "state.vscdb")
+        n, deferred = crumbs.purge(self.profile, ids, global_ok=not self.running,
+                                   open_workspace_ids=live.open_workspace_ids(self.profile, self.snap))
+        self._idx = None
+        out = [f"removed {n} IDE reference(s) (sidebar, artifact review, notifications, tabs, history)"] if n else []
+        out += [f"deferred while the IDE runs: {d}" for d in deferred]
+        return out
+
+    def traces(self, cid):
+        """Everything that still refers to *cid*: files, sidebar, IDE crumbs."""
+        out = []
+        for group, plist in self.profile.per_conversation_paths(cid).items():
+            out += [f"file {p}" for p in plist if os.path.lexists(p)]
+        if self.session:
+            try:
+                if cid in (self.session.sidebar() or {}):
+                    out.append("IDE sidebar (live)")
+            except live.LiveError:
+                pass
+        if self.profile.index_kind == "statedb":
+            for place in crumbs.all_refs(self.profile).get(cid, []):
+                out.append(f"IDE reference in {place}")
+            if not out:
+                dbs = crumbs.with_backup(self.profile.state_db)
+                for db in crumbs.workspace_dbs(self.profile):
+                    dbs += crumbs.with_backup(db)
+                for db in dbs:
+                    if crumbs.raw_contains(db, {cid}):
+                        out.append(f"IDE deleted-data residue in {os.path.relpath(db, self.profile.user_dir)}")
+        elif cid in self.index(reload=True).ids():
+            out.append("IDE reference in sidebar index")
+        return out
+
+    def stale_ids(self):
+        """Ids still referenced by the IDE whose conversation no longer exists anywhere
+        (e.g. deleted while the IDE was running). Ghost sidebar entries are excluded —
+        those are reported separately and may be restored from a backup."""
+        if self.profile.index_kind != "statedb":
+            return set()
+        refs = crumbs.all_refs(self.profile)
+        listed = set(self.index(reload=True).ids())
+        stale = set()
+        for cid, places in refs.items():
+            if cid in listed:
+                continue
+            if any(os.path.lexists(p) for prof in profiles.ALL
+                   for pl in prof.per_conversation_paths(cid).values() for p in pl):
+                continue            # still exists (in this or another installation)
+            stale.add(cid)
+        return stale
+
+    def clean_stale(self):
+        stale = self.stale_ids()
+        if not stale:
+            return Result(True, "-", "no stale IDE references")
+        details = self._purge_traces(stale)
+        return Result(True, "-", f"cleaned references to {len(stale)} deleted conversation(s)", details)
 
     # -- restore ---------------------------------------------------------------
     def restore(self, path, overwrite=False, register=True):
@@ -243,10 +328,7 @@ class Manager:
                 return Result(False, conv.id, f"IDE refused: {e}")
             return Result(True, conv.id, "removed from the IDE sidebar (live)")
         self._require_index_write()
-        idx = self.index()
-        idx.remove(conv.id)
-        idx.save(self._dir("_state"))
-        return Result(True, conv.id, "removed broken sidebar entry")
+        return Result(True, conv.id, "removed broken sidebar entry", self._purge_traces({conv.id}))
 
 
 def _vscode_uri(path):

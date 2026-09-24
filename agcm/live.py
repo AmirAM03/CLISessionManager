@@ -86,6 +86,18 @@ def snapshot_processes():
     return ProcessSnapshot(as_list(data.get("ls")), as_list(data.get("ide")))
 
 
+def open_workspace_ids(profile, snap):
+    """--workspace_id of every window's language server (one per open workspace)."""
+    out = set()
+    for p in snap.language_servers:
+        cmd = p.get("cmd") or ""
+        if _flag(cmd, "app_data_dir") == profile.app_data_dir:
+            wid = _flag(cmd, "workspace_id")
+            if wid:
+                out.add(wid.strip("_"))
+    return out
+
+
 def ide_running(profile, snap=None):
     snap = snap or snapshot_processes()
     return any(p.get("name", "").lower() == profile.process_name.lower() for p in snap.ide_processes)

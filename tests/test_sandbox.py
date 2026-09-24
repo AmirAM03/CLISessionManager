@@ -67,6 +67,36 @@ class SandboxRoundTrip(unittest.TestCase):
         con.execute("INSERT OR REPLACE INTO ItemTable VALUES(?, 'true')", (f"antigravity.notification.99{cls.cid}",))
         con.commit()
         con.close()
+        shutil.copy2(cls.p.state_db, cls.p.state_db + ".backup")      # VS Code's recovery twin
+        cls.make_workspace()
+
+    @classmethod
+    def make_workspace(cls):
+        """A closed workspace whose state references the conversation's artifacts."""
+        import json
+        ws = os.path.join(cls.p.workspace_storage, "0123abcd")
+        os.makedirs(ws)
+        with open(os.path.join(ws, "workspace.json"), "w") as fh:
+            json.dump({"folder": "file:///c%3A/Work/demo"}, fh)
+        art = f"file:///c%3A/Users/x/.gemini/antigravity-ide/brain/{cls.cid}/task.md"
+        other = "file:///c%3A/Work/demo/main.py"
+        editors = [
+            {"id": "workbench.editors.files.fileEditorInput", "value": json.dumps({"resourceJSON": {"external": other}})},
+            {"id": "antigravity.artifactsEditorInput", "value": json.dumps({"ari": json.dumps({"sourceUri": art})})},
+            {"id": "workbench.editors.files.fileEditorInput", "value": json.dumps({"resourceJSON": {"external": other + "2"}})},
+        ]
+        part = {"editorpart.state": {"serializedGrid": {"root": {"type": "branch", "data": [
+            {"type": "leaf", "data": {"id": 0, "editors": editors, "mru": [1, 2, 0], "preview": 2, "sticky": 2}}]}}}}
+        con = sqlite3.connect(os.path.join(ws, "state.vscdb"))
+        con.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+        con.executemany("INSERT INTO ItemTable VALUES(?, ?)", [
+            ("history.entries", json.dumps([{"editor": {"resource": other}}, {"editor": {"resource": art}}])),
+            ("memento/antigravity.jetskiArtifactsEditor", json.dumps({"jetskiArtifactsEditor.viewState": [[art, {"0": {}}]]})),
+            ("memento/workbench.parts.editor", json.dumps(part)),
+        ])
+        con.commit()
+        con.close()
+        cls.ws_db = os.path.join(ws, "state.vscdb")
 
     @classmethod
     def tearDownClass(cls):
@@ -93,6 +123,34 @@ class SandboxRoundTrip(unittest.TestCase):
         finally:
             con.close()
 
+    def check_workspace_cleaned(self):
+        import json
+        con = sqlite3.connect(f"file:{self.ws_db}?mode=ro", uri=True)
+        vals = dict(con.execute("SELECT key, value FROM ItemTable"))
+        con.close()
+        for v in vals.values():
+            self.assertNotIn(self.cid, v)
+        self.assertEqual(len(json.loads(vals["history.entries"])), 1)
+        leaf = json.loads(vals["memento/workbench.parts.editor"])["editorpart.state"]["serializedGrid"]["root"]["data"][0]["data"]
+        # editors [a, X, b] mru [X, b, a] preview b sticky 2  ->  editors [a, b] mru [b, a] preview b sticky 1
+        self.assertEqual(len(leaf["editors"]), 2)
+        self.assertEqual(leaf["mru"], [1, 0])
+        self.assertEqual(leaf["preview"], 1)
+        self.assertEqual(leaf["sticky"], 1)
+
+    def check_twin_cleaned(self):
+        from agcm import crumbs
+        con = sqlite3.connect(f"file:{self.p.state_db}.backup?mode=ro", uri=True)
+        try:
+            self.assertNotIn(self.cid, crumbs.global_refs(con))
+            n = con.execute("SELECT COUNT(*) FROM ItemTable WHERE key LIKE ?", (f"%{self.cid}%",)).fetchone()[0]
+            self.assertEqual(n, 0)
+            from agcm import models, wire
+            v = con.execute("SELECT value FROM ItemTable WHERE key=?", (crumbs.KEY_SUMMARIES,)).fetchone()[0]
+            self.assertNotIn(self.cid, models.parse_topic(wire.b64d(v)))
+        finally:
+            con.close()
+
     def test_full_cycle(self):
         from agcm import archive, inventory
         m = self.mgr()
@@ -113,15 +171,21 @@ class SandboxRoundTrip(unittest.TestCase):
         r2 = m.backup(c)
         self.assertIn("unchanged", r2.message)
 
-        # delete (offline): files, sidebar row and crumbs gone; safety backup written
+        # delete (offline): files, sidebar row and every IDE trace gone; NO backup written
+        archives_before = sorted(os.listdir(os.path.join(self.tmp, "backups", self.p.key)))
         r = m.delete(c)
         self.assertTrue(r.ok, r.details)
+        self.assertIn("verified: no trace left", " ".join(r.details))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "backups", self.p.key))), archives_before)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "backups", "_safety")))
         self.assertFalse(os.path.exists(os.path.join(self.p.conversations_dir, self.cid + ".db")))
         self.assertFalse(os.path.exists(os.path.join(self.p.brain_dir, self.cid)))
         self.assertIsNone(self.row())
         self.assertEqual(self.notif_count(), 0)
-        self.assertTrue(os.listdir(os.path.join(self.tmp, "backups", "_safety")))
+        self.assertEqual(self.mgr().traces(self.cid), [])
         self.assertFalse(any(x.id == self.cid for x in self.mgr().scan()))
+        self.check_workspace_cleaned()
+        self.check_twin_cleaned()
 
         # restore: files back, identical sidebar row, visible again
         r = self.mgr().restore(path)
@@ -155,6 +219,41 @@ class SandboxRoundTrip(unittest.TestCase):
         self.assertEqual(rebuilt.step_count, original.step_count)
         self.assertEqual(rebuilt.workspaces, original.workspaces)
         self.assertEqual(self.conv(self.mgr()).status, inventory.VISIBLE)
+
+    def test_orphan_delete_while_ide_runs_then_clean(self):
+        import uuid
+        from agcm import inventory
+        oid = str(uuid.uuid4())
+        os.makedirs(os.path.join(self.p.brain_dir, oid, "scratch"))
+        with open(os.path.join(self.p.brain_dir, oid, "scratch", "x.js"), "w") as fh:
+            fh.write("x")
+        con = sqlite3.connect(self.p.state_db)
+        con.execute("INSERT INTO ItemTable VALUES(?, 'true')", (f"antigravity.notification.12{oid}",))
+        con.commit()
+        con.close()
+
+        class Session:                      # a running IDE that must not be asked to delete
+            calls = []
+            def delete(self, cid): self.calls.append(cid)
+            def sidebar(self): return {}
+
+        m = self.mgr()
+        m.running, m.session = True, Session()
+        c = next(x for x in m.scan() if x.id == oid)
+        self.assertEqual(c.status, inventory.ORPHAN)
+        r = m.delete(c)
+        self.assertTrue(r.ok, r.details)
+        self.assertEqual(Session.calls, [])                               # IDE not bothered
+        self.assertFalse(os.path.exists(os.path.join(self.p.brain_dir, oid)))
+        self.assertIn("deferred while the IDE runs: IDE global state", r.details)
+        self.assertIn(oid, m.stale_ids())
+
+        m2 = self.mgr()                                                   # IDE closed again
+        self.assertEqual(m2.mode, "offline")
+        r = m2.clean_stale()
+        self.assertTrue(r.ok)
+        self.assertNotIn(oid, m2.stale_ids())
+        self.assertEqual(m2.traces(oid), [])
 
     def test_live_ide_without_server_blocks_index_writes(self):
         from agcm import ops

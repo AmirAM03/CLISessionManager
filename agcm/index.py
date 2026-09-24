@@ -9,41 +9,41 @@ IDE profile   -> state.vscdb, ItemTable key 'antigravityUnifiedStateSync.traject
 Legacy profile -> agyhub_summaries_proto.pb
                  = SummariesState{ map<string, CascadeTrajectorySummary> summaries = 1; ... }
 
-Besides the index itself, the IDE keeps a few per-conversation crumbs in
-state.vscdb that we clean on delete and carry in backups:
-  antigravityUnifiedStateSync.artifactReview   Topic keyed by artifact file URI (.../brain/<id>/...)
-  antigravity.notification.*<id>*              "already notified" flags
-  google.antigravity -> workspaceCascadeMap    workspace URI -> last cascade id
+Other per-conversation traces in the IDE's state are handled by crumbs.py.
 """
 
-import json
 import os
 import shutil
 import sqlite3
 from datetime import datetime
 
-from . import models, wire
+from . import crumbs, models, wire
+from .crumbs import KEY_ARTIFACT_REVIEW, KEY_SUMMARIES
 
-KEY_SUMMARIES = "antigravityUnifiedStateSync.trajectorySummaries"
-KEY_ARTIFACT_REVIEW = "antigravityUnifiedStateSync.artifactReview"
-KEY_GOOGLE = "google.antigravity"
-NOTIFICATION_PREFIX = "antigravity.notification."
+KEEP_SNAPSHOTS = 5
 
 
 def _stamp():
     return datetime.now().strftime("%Y%m%d_%H%M%S_%f")
 
 
-def backup_file(path, backup_root, label):
-    """Copy *path* (plus SQLite companions) into backup_root/label_<stamp>/."""
+def backup_file(path, backup_root, label, keep=KEEP_SNAPSHOTS):
+    """Snapshot the IDE's index file before modifying it (backup_root/label_<stamp>/).
+
+    This protects the IDE itself against a failed write; it is not a chat backup.
+    Only the index file is copied and only the newest *keep* snapshots are retained.
+    """
     if not os.path.exists(path):
         return None
     dest_dir = os.path.join(backup_root, f"{label}_{_stamp()}")
     os.makedirs(dest_dir, exist_ok=True)
-    for suffix in ("", "-wal", "-shm", ".backup"):
+    for suffix in ("", "-wal", "-shm"):
         p = path + suffix
         if os.path.exists(p):
             shutil.copy2(p, dest_dir)
+    old = sorted(d for d in os.listdir(backup_root) if d.startswith(label + "_"))
+    for d in old[:-keep]:
+        shutil.rmtree(os.path.join(backup_root, d), ignore_errors=True)
     return dest_dir
 
 
@@ -141,38 +141,39 @@ class StateDbIndex:
         bdir = backup_file(self.path, backup_root, "state.vscdb")
         con = sqlite3.connect(self.path, timeout=10)
         try:
+            con.execute("PRAGMA secure_delete=ON")
             con.execute("BEGIN IMMEDIATE")
             con.execute(
                 "INSERT OR REPLACE INTO ItemTable(key, value) VALUES(?, ?)",
                 (KEY_SUMMARIES, wire.b64e(models.encode_topic(self.rows))),
             )
-            if self._removed or restore_crumbs:
-                self._save_artifact_review(con, restore_crumbs or {}, rewrite)
-            for cid in self._removed:
-                con.execute(
-                    "DELETE FROM ItemTable WHERE key LIKE ? ESCAPE '\\'",
-                    (NOTIFICATION_PREFIX.replace("_", "\\_") + "%" + cid + "%",),
-                )
-                self._drop_workspace_map(con, cid)
+            if restore_crumbs:
+                self._restore_artifact_review(con, restore_crumbs, rewrite)
+            crumbs.purge_global(con, self._removed, drop_index_rows=False)
             con.commit()
+            if self._removed:
+                con.execute("VACUUM")       # no deleted values left in free pages
         except Exception:
-            con.rollback()
+            if con.in_transaction:
+                con.rollback()
             raise
         finally:
             con.close()
+        # VS Code restores state.vscdb from its .backup twin after a crash: make sure a
+        # removed conversation cannot come back from there.
+        if self._removed:
+            twin = self.path + ".backup"
+            if twin in crumbs.with_backup(self.path):
+                crumbs._apply(twin, crumbs.purge_global, self._removed)
         self._dirty.clear()
         self._removed.clear()
         return bdir
 
-    def _save_artifact_review(self, con, restore_crumbs, rewrite):
+    def _restore_artifact_review(self, con, restore_crumbs, rewrite):
         v = self._get(con, KEY_ARTIFACT_REVIEW)
         rows = models.parse_topic(wire.b64d(v)) if v else {}
-        for cid in self._removed:
-            marker = _brain_marker(cid)
-            for key in [k for k in rows if marker in k]:
-                del rows[key]
-        for cid, crumbs in restore_crumbs.items():
-            for key, value in (crumbs.get("artifact_review") or {}).items():
+        for cid, cr in restore_crumbs.items():
+            for key, value in ((cr or {}).get("artifact_review") or {}).items():
                 if rewrite and key.startswith(rewrite[0]):
                     key = rewrite[1] + key[len(rewrite[0]):]
                 rows[key] = models.TopicRow(key, value, None)
@@ -180,19 +181,6 @@ class StateDbIndex:
             "INSERT OR REPLACE INTO ItemTable(key, value) VALUES(?, ?)",
             (KEY_ARTIFACT_REVIEW, wire.b64e(models.encode_topic(rows))),
         )
-
-    def _drop_workspace_map(self, con, cid):
-        v = self._get(con, KEY_GOOGLE)
-        if not v:
-            return
-        try:
-            obj = json.loads(v)
-        except ValueError:
-            return
-        wmap = obj.get("antigravity.workspaceCascadeMap")
-        if isinstance(wmap, dict) and cid in wmap.values():
-            obj["antigravity.workspaceCascadeMap"] = {k: x for k, x in wmap.items() if x != cid}
-            con.execute("UPDATE ItemTable SET value = ? WHERE key = ?", (json.dumps(obj), KEY_GOOGLE))
 
 
 class PbFileIndex:

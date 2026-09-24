@@ -9,7 +9,8 @@ agcm list                      # every conversation and whether the IDE shows it
 agcm backup --all              # incremental, verified backup of everything
 agcm restore <file|folder>     # put conversations back and list them in the IDE
 agcm revive --all-hidden       # list chats that exist on disk but the IDE doesn't show
-agcm delete 12 3cbd            # delete completely, the same way the IDE does (safety backup first)
+agcm delete 12 3cbd            # delete deeply and cleanly, the same way the IDE does (no backup)
+agcm clean                     # remove IDE references left by deletes made while the IDE ran
 agcm status                    # environment + consistency report
 ```
 
@@ -74,7 +75,7 @@ The older standalone app keeps data in `~\.gemini\antigravity\` and its index in
 The tool picks the mode itself. `agcm list` and the GUI header show which one is active:
 
 * **LIVE**: the IDE is running and reachable. Every sidebar change goes through the RPCs above, so the GUI updates immediately.
-* **OFFLINE**: the IDE is closed. The tool edits the index in `state.vscdb` directly. It first backs up the database to `AGCM_Backups\_state\` and writes in a single transaction.
+* **OFFLINE**: the IDE is closed. The tool edits the index in `state.vscdb` directly. It writes in a single transaction, after snapshotting the index file to `AGCM_Backups\_state\`. This protects the IDE itself, not your chats, and only the last 5 snapshots are kept.
 * **BLOCKED**: the IDE is running but its language server is unreachable (for example while it is still starting). Sidebar changes are refused, because the IDE would silently undo them.
 
 **Backup** writes one `.agcm` archive (a zip) per conversation, by default to `%USERPROFILE%\AGCM_Backups\<profile>\`:
@@ -97,11 +98,19 @@ Existing conversations are never overwritten unless you pass `--force`. Even the
 
 **Revive** makes a `hidden` conversation appear in the IDE. In live mode it uses `LoadTrajectory`. In offline mode it rebuilds a `CascadeTrajectorySummary` from the conversation's own `.db`: title from the latest checkpoint step, step count, timestamps, workspace, trajectory id and metadata. These rebuilt summaries were checked field-for-field against summaries the IDE produced. Encrypted `.pb` conversations can only be revived in live mode.
 
-**Delete** runs in this order:
+**Delete** makes no backup unless you ask for one with `--backup-first`. It runs in this order:
 
-1. Writes a safety backup to `AGCM_Backups\_safety\` (skip with `--no-safety-backup`).
-2. Removes the conversation from the IDE: `DeleteCascadeTrajectory` in live mode, or the index row plus extras in offline mode.
-3. Removes every file and folder the conversation owns.
+1. Removes the conversation from the IDE. In live mode this uses `DeleteCascadeTrajectory`, and only for conversations the IDE knows about (orphans are skipped).
+2. Removes every file and folder the conversation owns: its store, `brain`, `browser_recordings` and annotations.
+3. Removes every IDE-side trace (see `agcm/crumbs.py`):
+   * in the global `state.vscdb`: the sidebar row, artifact-review rows, notification flags and the workspace→conversation map;
+   * in every workspace's `state.vscdb`: recent-files history, artifact-editor view state and open editor tabs, re-indexing each tab group's MRU/preview/sticky lists;
+   * the same cleanup in each database's `.backup` twin, which VS Code restores from after a crash.
+4. Checks for residue and reports anything that is left.
+
+The IDE keeps its global state, and the state of any workspace open in a window, in memory while it runs. Those parts are therefore only edited while the IDE is closed. References that had to be left are picked up later: the GUI removes them on its next refresh with the IDE closed, and `agcm clean` does it on demand. `agcm status` shows how many are pending.
+
+Mentions of a deleted conversation *inside other conversations' histories* (for example when another chat talked about it) belong to those chats and are never modified.
 
 **Status meanings**
 

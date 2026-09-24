@@ -53,9 +53,8 @@ TIPS = {
     "search": "Filter the list by title, conversation id or workspace folder name.",
     "open_backups": "Open the backup folder (%USERPROFILE%\\AGCM_Backups) in Explorer.\n\n"
                     "• ide\\ , legacy\\ — your backups\n"
-                    "• _safety\\ — automatic backups taken before every delete\n"
-                    "• _state\\ — copies of the sidebar index before each change\n"
-                    "• _replaced\\ — files replaced by a forced restore",
+                    "• _state\\ — last 5 snapshots of the IDE's sidebar index file, taken before the "
+                    "tool edits it (protects the IDE itself; not a chat backup)",
     "backup": "Back up the SELECTED conversations to .agcm archives.\n\n"
               "Includes the chat history, artifacts, uploads, browser recordings and its exact "
               "sidebar entry. Every file is checksummed. Safe while the IDE is running.\n"
@@ -69,10 +68,12 @@ TIPS = {
     "revive": "Make the SELECTED hidden conversations appear in the IDE sidebar again.\n\n"
               "Nothing is copied or changed on disk — the IDE just gets its list entry back. "
               "Tip: filter by Hidden, tick them all, then press Revive.",
-    "delete": "Permanently delete the SELECTED conversations — from the IDE sidebar and from disk "
-              "(history, artifacts, recordings, IDE leftovers).\n\n"
-              "A safety backup of each one is written to AGCM_Backups\\_safety first, so it can "
-              "be restored with Restore… if needed. You are asked to confirm.",
+    "delete": "Permanently delete the SELECTED conversations, deeply and cleanly:\n"
+              "• removed from the IDE sidebar (through the IDE itself when it is running)\n"
+              "• all files: chat history, artifacts, uploads, browser recordings\n"
+              "• IDE traces: artifact review state, notifications, open tabs, recent files\n\n"
+              "NO backup is made — press Backup first if you may want it back. Every delete "
+              "ends with a check that nothing is left. You are asked to confirm.",
 }
 
 
@@ -237,7 +238,12 @@ class App(ctk.CTk):
         if not prof.exists:
             return None, []
         mgr = Manager(prof)
-        return mgr, mgr.scan()
+        convs = mgr.scan()
+        if mgr.mode == "offline" and mgr.stale_ids():
+            # IDE references left behind by deletes done while the IDE was running
+            mgr.clean_stale()
+            convs = mgr.scan()
+        return mgr, convs
 
     def _scanned(self, value):
         self.mgr, self.convs = value
@@ -392,7 +398,7 @@ class App(ctk.CTk):
         names = "\n".join(f"• {c.title[:60]}" for c in s[:12]) + ("\n…" if len(s) > 12 else "")
         if messagebox.askyesno("Delete conversations",
                                f"Permanently delete {len(s)} conversation(s) from disk and from the IDE?\n\n{names}\n\n"
-                               "A safety backup of each one is written first."):
+                               "No backup is made. This cannot be undone."):
             self._batch(f"Deleting {len(s)} conversation(s)…", s, lambda c: self.mgr.delete(c))
 
     def on_open_backups(self):
