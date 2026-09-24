@@ -8,10 +8,29 @@ build/
 dist/
 *.spec
 
-# Backups
+# Conversation backups and private AntiGravity data — never commit
 *.zip
+*.agcm
+*.agcm.part
+AGCM_Backups/
+*.vscdb
+*.vscdb.backup
+*.db
+*.db-wal
+*.db-shm
+*.pb
+*.pb.bak
+*.pbtxt
+.gemini/
+oauth_creds.json
+google_accounts.json
+.env
+.env.*
 
-# Local Test and Temp directories
+# Local test and temp directories
 test_out/
 old .gemini path/
 temporarilly developed tools for temp reasons/
+_test_status.py
+analyze_pb.py
+test_pb_utils.py
