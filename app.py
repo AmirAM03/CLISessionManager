@@ -1,429 +1,405 @@
+"""AntiGravity Chat Manager — desktop GUI over the agcm engine."""
+
 import os
-import customtkinter as ctk
-from tkinter import filedialog, messagebox
+import queue
 import threading
+from tkinter import filedialog, messagebox
 
-import scanner
-import manager
+import customtkinter as ctk
 
-# Set Appearance
-ctk.set_appearance_mode("Dark")  # Modes: "System" (standard), "Dark", "Light"
-ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark-blue"
+from agcm import __version__, inventory, profiles
+from agcm.archive import ArchiveError
+from agcm.models import uri_to_path
+from agcm.ops import Manager, OpError, Result
+
+ctk.set_appearance_mode("Dark")
+ctk.set_default_color_theme("blue")
+
+STATUS = {
+    inventory.VISIBLE: ("Visible", "#2E7D32"),
+    inventory.HIDDEN: ("Hidden", "#B26A00"),
+    inventory.GHOST: ("Ghost", "#C62828"),
+    inventory.ORPHAN: ("Orphan", "#6A1B9A"),
+}
+MODE = {
+    "live": ("LIVE — IDE running, changes go through the IDE", "#2E7D32"),
+    "offline": ("OFFLINE — IDE closed, changes apply on next start", "#1565C0"),
+    "blocked": ("BLOCKED — IDE running but unreachable; sidebar changes disabled", "#C62828"),
+}
 
 
-# ---------------------------------------------------------------------------
-# Index Manager Window
-# ---------------------------------------------------------------------------
+TIPS = {
+    "profile": "Which AntiGravity installation to manage.\n\n"
+               "• ide — Antigravity IDE (current, ~/.gemini/antigravity-ide)\n"
+               "• legacy — the older standalone Antigravity app (~/.gemini/antigravity)\n\n"
+               "Backups from legacy can be restored into the IDE.",
+    "mode": "How changes are applied right now.\n\n"
+            "• LIVE — the IDE is running: every change goes through the IDE itself, so its "
+            "sidebar updates immediately.\n"
+            "• OFFLINE — the IDE is closed: the sidebar index is edited directly (a backup of it "
+            "is kept); you see the result when the IDE starts.\n"
+            "• BLOCKED — the IDE is running but not reachable yet (still starting?): sidebar "
+            "changes are refused because the IDE would undo them. Wait a moment and Refresh.",
+    "refresh": "Re-scan conversations on disk, the sidebar index and the running IDE.\n"
+               "Use after working in the IDE or if the mode badge looks wrong.",
+    "All": "Show every conversation.",
+    "Visible": "On disk AND listed in the IDE sidebar — everything is healthy.",
+    "Hidden": "Complete on disk but missing from the IDE sidebar (the IDE lost its list entry, "
+              "typically after a crash or restart).\nSelect them and press Revive to bring them back.",
+    "Ghost": "Listed in the IDE sidebar but its data is gone — clicking it in the IDE fails.\n"
+             "Restore it from a backup, or Delete to remove the broken entry.",
+    "Orphan": "Only leftover folders (brain artifacts / browser recordings) remain; the "
+              "conversation itself is gone and cannot be opened.\nBackup to keep the files, or Delete to free space.",
+    "search": "Filter the list by title, conversation id or workspace folder name.",
+    "open_backups": "Open the backup folder (%USERPROFILE%\\AGCM_Backups) in Explorer.\n\n"
+                    "• ide\\ , legacy\\ — your backups\n"
+                    "• _safety\\ — automatic backups taken before every delete\n"
+                    "• _state\\ — copies of the sidebar index before each change\n"
+                    "• _replaced\\ — files replaced by a forced restore",
+    "backup": "Back up the SELECTED conversations to .agcm archives.\n\n"
+              "Includes the chat history, artifacts, uploads, browser recordings and its exact "
+              "sidebar entry. Every file is checksummed. Safe while the IDE is running.\n"
+              "Unchanged conversations are skipped (already backed up).",
+    "backup_all": "Back up EVERY conversation that has data (no selection needed).\n\n"
+                  "Incremental: only new or changed conversations are archived again, so "
+                  "running it regularly is fast. Nothing in the IDE is changed.",
+    "restore": "Pick one or more .agcm backups (or old *_global_backup.zip files) to restore.\n\n"
+               "Files are verified, put back in place and the conversation is added to the IDE "
+               "sidebar with its original title. An existing conversation is never overwritten.",
+    "revive": "Make the SELECTED hidden conversations appear in the IDE sidebar again.\n\n"
+              "Nothing is copied or changed on disk — the IDE just gets its list entry back. "
+              "Tip: filter by Hidden, tick them all, then press Revive.",
+    "delete": "Permanently delete the SELECTED conversations — from the IDE sidebar and from disk "
+              "(history, artifacts, recordings, IDE leftovers).\n\n"
+              "A safety backup of each one is written to AGCM_Backups\\_safety first, so it can "
+              "be restored with Restore… if needed. You are asked to confirm.",
+}
 
-class IndexManagerWindow(ctk.CTkToplevel):
-    """
-    A dedicated window that shows the full profile of the .pb sidebar index
-    and allows the user to selectively remove individual entries.
-    """
 
-    # Status → display config
-    STATUS_STYLES = {
-        "valid":  {"text": "Valid",   "color": "#4CAF50"},
-        "ghost":  {"text": "Ghost",  "color": "#FF9800"},
-        "zeroed": {"text": "Zeroed", "color": "#F44336"},
-    }
+class Tooltip:
+    """Hover caption for a widget (shows after a short delay, follows screen edges)."""
 
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.parent = parent
-        self.title("Sidebar Index Manager")
-        self.geometry("860x560")
-        self.minsize(780, 480)
-        self.transient(parent)
-        self.grab_set()
+    def __init__(self, widget, text, delay=450, wrap=380):
+        self.widget, self.text, self.delay, self.wrap = widget, text, delay, wrap
+        self._after = None
+        self._tip = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
 
-        # Track checkboxes for selective removal
-        self._check_vars = []  # list of (ctk.BooleanVar, chat_id, status)
+    def _schedule(self, _e=None):
+        self._cancel()
+        self._after = self.widget.after(self.delay, self._show)
 
-        # --- Layout ---
-        self.grid_rowconfigure(2, weight=1)
-        self.grid_columnconfigure(0, weight=1)
+    def _cancel(self):
+        if self._after:
+            self.widget.after_cancel(self._after)
+            self._after = None
 
-        # Header
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, padx=20, pady=(18, 0), sticky="ew")
-        header.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            header, text="Sidebar Index Profile",
-            font=ctk.CTkFont(size=20, weight="bold"),
-        ).grid(row=0, column=0, sticky="w")
-
-        self.btn_refresh = ctk.CTkButton(
-            header, text="Refresh", width=90, command=self._load,
-        )
-        self.btn_refresh.grid(row=0, column=1, sticky="e")
-
-        # Status summary bar
-        self.summary_frame = ctk.CTkFrame(self, corner_radius=8)
-        self.summary_frame.grid(row=1, column=0, padx=20, pady=(12, 0), sticky="ew")
-
-        # Scrollable entry list
-        self.scroll = ctk.CTkScrollableFrame(self)
-        self.scroll.grid(row=2, column=0, padx=20, pady=(12, 0), sticky="nsew")
-        self.scroll.grid_columnconfigure(0, weight=1)
-
-        # Bottom action bar
-        self.action_bar = ctk.CTkFrame(self, fg_color="transparent")
-        self.action_bar.grid(row=3, column=0, padx=20, pady=(10, 16), sticky="ew")
-        self.action_bar.grid_columnconfigure(0, weight=1)
-
-        self.btn_remove = ctk.CTkButton(
-            self.action_bar,
-            text="Remove Selected Entries",
-            fg_color="#C62828",
-            hover_color="#8E0000",
-            state="disabled",
-            command=self._on_remove,
-        )
-        self.btn_remove.grid(row=0, column=1, sticky="e")
-
-        self.select_label = ctk.CTkLabel(
-            self.action_bar, text="",
-            font=ctk.CTkFont(size=12), text_color="gray",
-        )
-        self.select_label.grid(row=0, column=0, sticky="w")
-
-        # Initial load
-        self._load()
-
-    # ----- data loading -----
-
-    def _load(self):
-        """Read the index and rebuild the entire UI."""
-        self._check_vars.clear()
-        for w in self.scroll.winfo_children():
-            w.destroy()
-        for w in self.summary_frame.winfo_children():
-            w.destroy()
-
-        status = manager.get_index_status()
-
-        # --- summary bar ---
-        if not status['exists']:
-            ctk.CTkLabel(
-                self.summary_frame,
-                text="  Index file not found. AntiGravity has not created one yet.",
-                text_color="#F44336",
-                font=ctk.CTkFont(size=13),
-            ).pack(padx=12, pady=8, anchor="w")
-            self.btn_remove.configure(state="disabled")
-            self._update_select_label()
+    def _show(self):
+        text = self.text() if callable(self.text) else self.text
+        if self._tip or not text:
             return
+        self._tip = tw = ctk.CTkToplevel(self.widget)
+        tw.wm_overrideredirect(True)
+        tw.attributes("-topmost", True)
+        ctk.CTkLabel(tw, text=text, justify="left", wraplength=self.wrap, fg_color="#263238",
+                     text_color="#ECEFF1", corner_radius=6, padx=10, pady=8).pack()
+        tw.update_idletasks()
+        x = self.widget.winfo_pointerx() + 14
+        y = self.widget.winfo_pointery() + 18
+        sw, sh = tw.winfo_screenwidth(), tw.winfo_screenheight()
+        w, h = tw.winfo_reqwidth(), tw.winfo_reqheight()
+        x = min(x, sw - w - 8)
+        if y + h > sh - 40:
+            y = self.widget.winfo_pointery() - h - 12
+        tw.geometry(f"+{x}+{y}")
 
-        size_kb = status['size_bytes'] / 1024
-        summary_parts = [
-            f"Entries: {status['total_entries']}",
-            f"Valid: {status['valid_count']}",
-            f"Ghosts: {status['ghost_count']}",
-            f"Zeroed: {status['zeroed_count']}",
-            f"Size: {size_kb:.1f} KB",
-        ]
-
-        row = ctk.CTkFrame(self.summary_frame, fg_color="transparent")
-        row.pack(padx=12, pady=8, fill="x")
-
-        for i, part in enumerate(summary_parts):
-            # Color-code ghosts and zeroed counts
-            color = "#E0E0E0"
-            if "Ghosts" in part and status['ghost_count'] > 0:
-                color = self.STATUS_STYLES["ghost"]["color"]
-            elif "Zeroed" in part and status['zeroed_count'] > 0:
-                color = self.STATUS_STYLES["zeroed"]["color"]
-            elif "Valid" in part:
-                color = self.STATUS_STYLES["valid"]["color"]
-
-            lbl = ctk.CTkLabel(
-                row, text=part, font=ctk.CTkFont(size=13, weight="bold"),
-                text_color=color,
-            )
-            lbl.pack(side="left", padx=(0, 18))
-
-        # Health indicator
-        if status['ghost_count'] == 0 and status['zeroed_count'] == 0:
-            health_text = "  Index is healthy"
-            health_color = "#4CAF50"
-        else:
-            problems = []
-            if status['ghost_count'] > 0:
-                problems.append(f"{status['ghost_count']} ghost(s)")
-            if status['zeroed_count'] > 0:
-                problems.append(f"{status['zeroed_count']} corrupted")
-            health_text = f"  Issues found: {', '.join(problems)}"
-            health_color = "#FF9800"
-
-        ctk.CTkLabel(
-            self.summary_frame,
-            text=health_text,
-            font=ctk.CTkFont(size=12),
-            text_color=health_color,
-        ).pack(padx=12, pady=(0, 6), anchor="w")
-
-        # --- entry cards ---
-        if not status['entries']:
-            ctk.CTkLabel(
-                self.scroll, text="Index file is empty — no entries.",
-                text_color="gray",
-            ).pack(pady=20)
-            self.btn_remove.configure(state="disabled")
-            self._update_select_label()
-            return
-
-        for entry in status['entries']:
-            self._create_entry_card(entry)
-
-        self._update_select_label()
-
-    # ----- per-entry card -----
-
-    def _create_entry_card(self, entry):
-        style = self.STATUS_STYLES.get(entry['status'], self.STATUS_STYLES["ghost"])
-
-        card = ctk.CTkFrame(self.scroll, corner_radius=8)
-        card.pack(fill="x", pady=3, padx=2)
-        card.grid_columnconfigure(1, weight=1)
-
-        # Checkbox
-        var = ctk.BooleanVar(value=False)
-        var.trace_add("write", lambda *_: self._update_select_label())
-        self._check_vars.append((var, entry['chat_id'], entry['status']))
-
-        chk = ctk.CTkCheckBox(
-            card, text="", variable=var, width=24,
-            checkbox_width=20, checkbox_height=20,
-        )
-        chk.grid(row=0, column=0, rowspan=2, padx=(10, 6), pady=8, sticky="n")
-
-        # Info area
-        info = ctk.CTkFrame(card, fg_color="transparent")
-        info.grid(row=0, column=1, padx=(0, 8), pady=(8, 2), sticky="ew")
-        info.grid_columnconfigure(0, weight=1)
-
-        title_text = entry['title']
-        if len(title_text) > 70:
-            title_text = title_text[:67] + "..."
-
-        ctk.CTkLabel(
-            info, text=title_text,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="#E0E0E0",
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w")
-
-        # Status badge
-        badge = ctk.CTkLabel(
-            info, text=f" {style['text']} ",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            text_color="white",
-            fg_color=style['color'],
-            corner_radius=4,
-        )
-        badge.grid(row=0, column=1, sticky="e", padx=(6, 0))
-
-        # Subtitle row
-        sub = ctk.CTkFrame(card, fg_color="transparent")
-        sub.grid(row=1, column=1, padx=(0, 8), pady=(0, 8), sticky="ew")
-
-        entry_kb = entry['entry_size'] / 1024
-        ctk.CTkLabel(
-            sub,
-            text=f"ID: {entry['chat_id']}   |   Entry: {entry_kb:.1f} KB",
-            font=ctk.CTkFont(size=11),
-            text_color="gray",
-            anchor="w",
-        ).pack(anchor="w")
-
-    # ----- selection tracking -----
-
-    def _get_selected(self):
-        """Return list of (chat_id, status) for checked entries."""
-        return [
-            (cid, st)
-            for var, cid, st in self._check_vars
-            if var.get()
-        ]
-
-    def _update_select_label(self):
-        selected = self._get_selected()
-        n = len(selected)
-        if n == 0:
-            self.select_label.configure(text="No entries selected")
-            self.btn_remove.configure(state="disabled")
-        else:
-            self.select_label.configure(text=f"{n} entry/entries selected")
-            self.btn_remove.configure(state="normal")
-
-    # ----- remove action -----
-
-    def _on_remove(self):
-        selected = self._get_selected()
-        if not selected:
-            return
-
-        # Build confirmation message
-        lines = []
-        for cid, st in selected:
-            # Find title
-            title = "?"
-            for var, vcid, vst in self._check_vars:
-                if vcid == cid:
-                    # Look up from entries
-                    break
-            lines.append(f"  [{st.upper()}]  {cid[:24]}...")
-
-        msg = (
-            f"You are about to remove {len(selected)} entry/entries from the "
-            f"AntiGravity sidebar index.\n\n"
-            f"A backup will be created automatically before modifying.\n\n"
-            f"Selected entries:\n" + "\n".join(lines) + "\n\n"
-            f"Continue?"
-        )
-        if not messagebox.askyesno("Confirm Removal", msg, parent=self):
-            return
-
-        ids = [cid for cid, _ in selected]
-        success, result_msg = manager.remove_index_entries(ids)
-
-        if success:
-            messagebox.showinfo("Success", result_msg, parent=self)
-            self._load()  # Refresh
-        else:
-            messagebox.showerror("Error", result_msg, parent=self)
+    def _hide(self, _e=None):
+        self._cancel()
+        if self._tip:
+            self._tip.destroy()
+            self._tip = None
 
 
-# ---------------------------------------------------------------------------
-# Main Application Window
-# ---------------------------------------------------------------------------
+def tip_segments(seg, texts):
+    for value, button in seg._buttons_dict.items():
+        if value in texts:
+            Tooltip(button, texts[value])
 
-class ChatManagerApp(ctk.CTk):
+
+def human(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+class App(ctk.CTk):
     def __init__(self):
         super().__init__()
+        self.title(f"AntiGravity Chat Manager {__version__}")
+        self.geometry("1180x720")
+        self.minsize(960, 560)
+        self.mgr = None
+        self.convs = []
+        self.checks = {}           # cid -> BooleanVar
+        self.busy = False
+        self.events = queue.Queue()
 
-        self.title("AntiGravity Chat Manager")
-        self.geometry("800x600")
-        self.minsize(800, 600)
-
-        # Configure grid layout
-        self.grid_rowconfigure(1, weight=1)
         self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+        self._build_header()
+        self._build_toolbar()
+        self._build_list()
+        self._build_log()
+        self.after(100, self._pump)
+        self.refresh()
 
-        # Top Frame for Header and Global Actions
-        self.top_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.top_frame.grid(row=0, column=0, padx=20, pady=20, sticky="ew")
-        self.top_frame.grid_columnconfigure(1, weight=1)
+    # -- layout ----------------------------------------------------------------
+    def _build_header(self):
+        h = ctk.CTkFrame(self, fg_color="transparent")
+        h.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 4))
+        h.grid_columnconfigure(2, weight=1)
+        ctk.CTkLabel(h, text="AntiGravity Chat Manager", font=ctk.CTkFont(size=22, weight="bold")).grid(row=0, column=0, sticky="w")
+        keys = [p.key for p in profiles.ALL]
+        self.profile_var = ctk.StringVar(value="ide")
+        seg = ctk.CTkSegmentedButton(h, values=keys, variable=self.profile_var,
+                                     command=lambda _v: self.refresh())
+        seg.grid(row=0, column=1, padx=16)
+        tip_segments(seg, {k: TIPS["profile"] for k in keys})
+        self.mode_label = ctk.CTkLabel(h, text="", corner_radius=6, padx=10)
+        self.mode_label.grid(row=0, column=2, sticky="e", padx=8)
+        Tooltip(self.mode_label, TIPS["mode"])
+        b = ctk.CTkButton(h, text="Refresh", width=90, command=self.refresh)
+        b.grid(row=0, column=3)
+        Tooltip(b, TIPS["refresh"])
 
-        self.title_label = ctk.CTkLabel(self.top_frame, text="AntiGravity Chat Manager", font=ctk.CTkFont(size=24, weight="bold"))
-        self.title_label.grid(row=0, column=0, sticky="w")
+    def _build_toolbar(self):
+        t = ctk.CTkFrame(self, fg_color="transparent")
+        t.grid(row=1, column=0, sticky="ew", padx=16, pady=4)
+        self.filter_var = ctk.StringVar(value="All")
+        seg = ctk.CTkSegmentedButton(t, values=["All", "Visible", "Hidden", "Ghost", "Orphan"],
+                                     variable=self.filter_var, command=lambda _v: self.render())
+        seg.pack(side="left")
+        tip_segments(seg, TIPS)
+        self.search_var = ctk.StringVar()
+        e = ctk.CTkEntry(t, placeholder_text="search title / id / workspace", width=260, textvariable=self.search_var)
+        e.pack(side="left", padx=10)
+        Tooltip(e, TIPS["search"])
+        self.search_var.trace_add("write", lambda *_: self.render())
+        self.sel_label = ctk.CTkLabel(t, text="")
+        self.sel_label.pack(side="left", padx=6)
 
-        self.btn_refresh = ctk.CTkButton(self.top_frame, text="Refresh", width=100, command=self.load_chats)
-        self.btn_refresh.grid(row=0, column=1, sticky="e", padx=10)
+        buttons = [  # packed right-to-left
+            ("Delete", 80, self.on_delete, "delete", dict(fg_color="#B71C1C", hover_color="#7F0000")),
+            ("Revive", 80, self.on_revive, "revive", {}),
+            ("Restore…", 90, self.on_restore, "restore", {}),
+            ("Backup all", 100, self.on_backup_all, "backup_all", {}),
+            ("Backup", 80, self.on_backup, "backup", {}),
+            ("Open backups", 110, self.on_open_backups, "open_backups", dict(fg_color="#37474F", hover_color="#263238")),
+        ]
+        for text, width, cmd, tip, style in buttons:
+            b = ctk.CTkButton(t, text=text, width=width, height=30, command=cmd, **style)
+            b.pack(side="right", padx=3)
+            Tooltip(b, TIPS[tip])
 
-        self.btn_index = ctk.CTkButton(
-            self.top_frame, text="Index Manager",
-            fg_color="#5C6BC0", hover_color="#3949AB",
-            command=self.on_index_manager_clicked,
-        )
-        self.btn_index.grid(row=0, column=2, sticky="e", padx=10)
+    def _build_list(self):
+        self.list = ctk.CTkScrollableFrame(self)
+        self.list.grid(row=2, column=0, sticky="nsew", padx=16, pady=4)
+        self.list.grid_columnconfigure(2, weight=1)
 
-        self.btn_restore = ctk.CTkButton(self.top_frame, text="Restore Session (.zip)", fg_color="#2A8C55", hover_color="##206A40", command=self.on_restore_clicked)
-        self.btn_restore.grid(row=0, column=3, sticky="e")
+    def _build_log(self):
+        f = ctk.CTkFrame(self)
+        f.grid(row=3, column=0, sticky="ew", padx=16, pady=(4, 12))
+        f.grid_columnconfigure(0, weight=1)
+        self.progress = ctk.CTkProgressBar(f, height=8)
+        self.progress.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 2))
+        self.progress.set(0)
+        self.log = ctk.CTkTextbox(f, height=110, font=ctk.CTkFont(family="Consolas", size=12))
+        self.log.grid(row=1, column=0, sticky="ew", padx=8, pady=(2, 8))
 
-        # Scrollable Frame for Chat List
-        self.scroll_frame = ctk.CTkScrollableFrame(self)
-        self.scroll_frame.grid(row=1, column=0, padx=20, pady=(0, 20), sticky="nsew")
+    # -- data ------------------------------------------------------------------
+    def say(self, text):
+        self.log.insert("end", text + "\n")
+        self.log.see("end")
 
-        # Initial Load
-        self.load_chats()
-
-    def load_chats(self):
-        # Clear existing
-        for widget in self.scroll_frame.winfo_children():
-            widget.destroy()
-
-        self.chats = scanner.scan_chats()
-        
-        if not self.chats:
-            lbl = ctk.CTkLabel(self.scroll_frame, text="No chat sessions found in the brain directory.", text_color="gray")
-            lbl.pack(pady=20)
+    def refresh(self):
+        if self.busy:
             return
+        key = self.profile_var.get()      # Tk variables are main-thread only
+        self._run("Scanning…", lambda report: self._scan_job(key), on_done=self._scanned)
 
-        for i, chat in enumerate(self.chats):
-            self.create_chat_card(chat, i)
+    @staticmethod
+    def _scan_job(key):
+        prof = profiles.get(key)
+        if not prof.exists:
+            return None, []
+        mgr = Manager(prof)
+        return mgr, mgr.scan()
 
-    def create_chat_card(self, chat, row):
-        card = ctk.CTkFrame(self.scroll_frame, corner_radius=10)
-        card.pack(fill="x", pady=5, padx=5)
-        
-        # Grid inside card
-        card.grid_columnconfigure(0, weight=1)
-        
-        # Left side: Info
-        info_frame = ctk.CTkFrame(card, fg_color="transparent")
-        info_frame.grid(row=0, column=0, padx=15, pady=10, sticky="w")
-        
-        title_text = chat.get('title', 'Unknown Chat')
-        title_lbl = ctk.CTkLabel(info_frame, text=title_text, font=ctk.CTkFont(weight="bold", size=16), text_color="#E0E0E0")
-        title_lbl.pack(anchor="w")
-        
-        id_lbl = ctk.CTkLabel(info_frame, text=f"ID: {chat['id']}", font=ctk.CTkFont(size=11), text_color="gray")
-        id_lbl.pack(anchor="w")
-        
-        mod_str = chat['modified_at'].strftime("%Y-%m-%d %H:%M:%S")
-        meta_lbl = ctk.CTkLabel(info_frame, text=f"Size: {chat['size_formatted']}  |  Last Active: {mod_str}", text_color="gray")
-        meta_lbl.pack(anchor="w")
-
-        # Right side: Actions
-        actions_frame = ctk.CTkFrame(card, fg_color="transparent")
-        actions_frame.grid(row=0, column=1, padx=15, pady=10, sticky="e")
-
-        btn_package = ctk.CTkButton(actions_frame, text="Package", width=80, command=lambda c=chat: self.on_package_clicked(c))
-        btn_package.pack(side="left", padx=5)
-
-        btn_clean = ctk.CTkButton(actions_frame, text="Clean", width=80, fg_color="#C62828", hover_color="#8E0000", command=lambda c=chat: self.on_clean_clicked(c))
-        btn_clean.pack(side="left", padx=5)
-
-    def on_package_clicked(self, chat):
-        output_dir = filedialog.askdirectory(title="Select Output Directory for Backup")
-        if not output_dir:
-            return
-        
-        success, msg = manager.package_chat(chat['id'], output_dir)
-        if success:
-            messagebox.showinfo("Success", msg)
+    def _scanned(self, value):
+        self.mgr, self.convs = value
+        if self.mgr is None:
+            self.mode_label.configure(text="profile not found on this machine", fg_color="#424242")
         else:
-            messagebox.showerror("Error", msg)
+            text, color = MODE[self.mgr.mode]
+            self.mode_label.configure(text=text, fg_color=color)
+        self.checks = {c.id: self.checks.get(c.id) or ctk.BooleanVar() for c in self.convs}
+        self.render()
 
-    def on_clean_clicked(self, chat):
-        confirm = messagebox.askyesno("Confirm Delete", f"Are you sure you want to permanently delete session:\n{chat['id']}?\n\nThis action cannot be undone unless you have a backup.")
-        if confirm:
-            success, msg = manager.clean_chat(chat['id'])
-            if success:
-                messagebox.showinfo("Success", msg)
-                self.load_chats()
-            else:
-                messagebox.showerror("Error", msg)
+    def visible_convs(self):
+        f = self.filter_var.get().lower()
+        q = self.search_var.get().strip().lower()
+        out = []
+        for c in self.convs:
+            if f != "all" and c.status != f:
+                continue
+            if q and q not in (c.title + " " + c.id + " " + uri_to_path(c.workspace)).lower():
+                continue
+            out.append(c)
+        return out
 
-    def on_restore_clicked(self):
-        zip_path = filedialog.askopenfilename(title="Select Chat Backup (.zip)", filetypes=[("Zip Files", "*.zip")])
-        if not zip_path:
+    def render(self):
+        for w in self.list.winfo_children():
+            w.destroy()
+        heads = ["", "#", "Title", "Status", "Steps", "Modified", "Size", "Workspace"]
+        for col, h in enumerate(heads):
+            ctk.CTkLabel(self.list, text=h, font=ctk.CTkFont(weight="bold"), anchor="w").grid(
+                row=0, column=col, sticky="w", padx=6, pady=(0, 4))
+        for r, c in enumerate(self.visible_convs(), start=1):
+            ctk.CTkCheckBox(self.list, text="", width=20, variable=self.checks[c.id],
+                            command=self._update_sel).grid(row=r, column=0, padx=(6, 0))
+            ctk.CTkLabel(self.list, text=str(self.convs.index(c) + 1), text_color="gray60").grid(row=r, column=1, sticky="w", padx=6)
+            title = c.title if len(c.title) <= 70 else c.title[:67] + "…"
+            ctk.CTkLabel(self.list, text=f"{title}\n{c.id}", anchor="w", justify="left",
+                         font=ctk.CTkFont(size=12)).grid(row=r, column=2, sticky="w", padx=6, pady=2)
+            label, color = STATUS.get(c.status, (c.status, "#424242"))
+            chip = ctk.CTkLabel(self.list, text=label, fg_color=color, corner_radius=6, width=70)
+            chip.grid(row=r, column=3, padx=6)
+            Tooltip(chip, TIPS.get(label, ""))
+            ctk.CTkLabel(self.list, text=str(c.step_count or "-")).grid(row=r, column=4, sticky="e", padx=6)
+            ctk.CTkLabel(self.list, text=c.modified.astimezone().strftime("%Y-%m-%d %H:%M") if c.modified else "-").grid(
+                row=r, column=5, sticky="w", padx=6)
+            ctk.CTkLabel(self.list, text=human(c.size)).grid(row=r, column=6, sticky="e", padx=6)
+            ctk.CTkLabel(self.list, text=os.path.basename(uri_to_path(c.workspace)), text_color="gray60").grid(
+                row=r, column=7, sticky="w", padx=6)
+        self._update_sel()
+
+    def selected(self):
+        return [c for c in self.convs if self.checks.get(c.id) and self.checks[c.id].get()]
+
+    def _update_sel(self):
+        s = self.selected()
+        total = sum(c.size for c in s)
+        self.sel_label.configure(text=f"{len(s)} selected ({human(total)})" if s else "")
+
+    # -- background work -----------------------------------------------------------
+    def _run(self, title, job, on_done=None):
+        self.busy = True
+        self.progress.set(0)
+        self.say(title)
+
+        def report(kind, payload=None):
+            self.events.put((kind, payload))
+
+        def worker():
+            try:
+                value = job(report)
+                self.events.put(("done", (on_done, value)))
+            except Exception as e:     # surfaced in the log, never lost
+                self.events.put(("error", e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _pump(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "log":
+                    self.say(payload)
+                elif kind == "progress":
+                    self.progress.set(payload)
+                elif kind == "result":
+                    r = payload
+                    self.say(("✔ " if r.ok else "✘ ") + f"{r.cid[:8]} {r.message}")
+                    for d in r.details:
+                        self.say("     " + d)
+                elif kind == "error":
+                    self.busy = False
+                    self.say(f"✘ {payload}")
+                    messagebox.showerror("AntiGravity Chat Manager", str(payload))
+                elif kind == "done":
+                    self.busy = False
+                    self.progress.set(1)
+                    cb, value = payload
+                    if cb:
+                        cb(value)
+        except queue.Empty:
+            pass
+        self.after(100, self._pump)
+
+    def _batch(self, title, items, fn, rescan=True):
+        if self.busy or not self.mgr:
             return
-        
-        success, msg = manager.restore_chat(zip_path)
-        if success:
-            messagebox.showinfo("Success", msg)
-            self.load_chats()
-        else:
-            messagebox.showerror("Error", msg)
 
-    def on_index_manager_clicked(self):
-        IndexManagerWindow(self)
+        key = self.profile_var.get()
+
+        def job(report):
+            for i, item in enumerate(items):
+                try:
+                    report("result", fn(item))
+                except (OpError, ArchiveError, OSError) as e:
+                    report("result", Result(False, getattr(item, "id", os.path.basename(str(item))), str(e)))
+                report("progress", (i + 1) / max(1, len(items)))
+            return self._scan_job(key) if rescan else None
+
+        self._run(title, job, on_done=self._scanned if rescan else None)
+
+    # -- actions ---------------------------------------------------------------
+    def _need_selection(self):
+        s = self.selected()
+        if not s:
+            messagebox.showinfo("AntiGravity Chat Manager", "Select one or more conversations first.")
+        return s
+
+    def on_backup(self):
+        s = self._need_selection()
+        if s:
+            self._batch(f"Backing up {len(s)} conversation(s)…", s, lambda c: self.mgr.backup(c), rescan=False)
+
+    def on_backup_all(self):
+        s = [c for c in self.convs if c.status != inventory.GHOST]
+        self._batch(f"Backing up all {len(s)} conversations (incremental)…", s, lambda c: self.mgr.backup(c), rescan=False)
+
+    def on_restore(self):
+        paths = filedialog.askopenfilenames(title="Choose backups to restore",
+                                            initialdir=self.mgr.backup_root if self.mgr else None,
+                                            filetypes=[("Chat backups", "*.agcm *.zip"), ("All files", "*.*")])
+        if paths:
+            self._batch(f"Restoring {len(paths)} archive(s)…", list(paths), lambda p: self.mgr.restore(p))
+
+    def on_revive(self):
+        s = self._need_selection()
+        if s:
+            self._batch(f"Reviving {len(s)} conversation(s)…", s, lambda c: self.mgr.revive(c))
+
+    def on_delete(self):
+        s = self._need_selection()
+        if not s:
+            return
+        names = "\n".join(f"• {c.title[:60]}" for c in s[:12]) + ("\n…" if len(s) > 12 else "")
+        if messagebox.askyesno("Delete conversations",
+                               f"Permanently delete {len(s)} conversation(s) from disk and from the IDE?\n\n{names}\n\n"
+                               "A safety backup of each one is written first."):
+            self._batch(f"Deleting {len(s)} conversation(s)…", s, lambda c: self.mgr.delete(c))
+
+    def on_open_backups(self):
+        root = self.mgr.backup_root if self.mgr else os.path.join(profiles.home(), "AGCM_Backups")
+        os.makedirs(root, exist_ok=True)
+        os.startfile(root)
 
 
 if __name__ == "__main__":
-    app = ChatManagerApp()
-    app.mainloop()
+    App().mainloop()
