@@ -1,143 +1,372 @@
-# AntiGravity Chat Manager
+# AntiGravity Chat Manager (`agcm`)
 
-Back up, restore, revive and delete **Antigravity IDE** agent conversations, in step with the IDE itself. A deleted chat disappears from the IDE's sidebar. A restored or revived chat shows up there again with its title, history, artifacts and recordings, and opens normally.
+A local web app that finds, inspects, backs up, restores, revives and deletes the agent
+sessions of your agentic tools — including the ones the tools themselves lost, hide or left
+half-deleted. Every tool is handled by its own *provider* and shown on its own page, with
+its own vocabulary of states: a state such as "hidden" only exists for tools that can hide
+sessions.
 
-It comes as a CLI (`agcm`) and a desktop GUI (`AntiGravityChatManager.exe`). Both use the same engine in `agcm/`.
+Supported today:
 
-```
-agcm list                      # every conversation and whether the IDE shows it
-agcm backup --all              # incremental, verified backup of everything
-agcm restore <file|folder>     # put conversations back and list them in the IDE
-agcm revive --all-hidden       # list chats that exist on disk but the IDE doesn't show
-agcm delete 12 3cbd            # delete deeply and cleanly, the same way the IDE does (no backup)
-agcm clean                     # remove IDE references left by deletes made while the IDE ran
-agcm status                    # environment + consistency report
-```
+| tool | key | data |
+|---|---|---|
+| Claude Code (terminal, VS Code, `claude -p`, Agent SDK) | `claude` | `~\.claude` (or `%CLAUDE_CONFIG_DIR%`) + `%TEMP%\claude` |
+| Claude Desktop (Code tab, Cowork) | `desktop` | `%APPDATA%\Claude` (Microsoft Store: `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`) + `~\.claude` |
+| Antigravity CLI | `agy` | `~\.gemini\antigravity-cli` |
+| Antigravity IDE | `ide` | `~\.gemini\antigravity-ide` + `%APPDATA%\Antigravity IDE` |
+| Antigravity (legacy app) | `legacy` | `~\.gemini\antigravity` |
+| DeepSeek Harness (desktop app, `dsh` CLI) | `dsh` | `~\.dsh` (or `%DSH_HOME%`) |
 
-Conversations can be referenced by their list number (`12`, `#12`), full id or a unique id prefix (`3cbd`).
+Start `agcm.exe` (or `python -m agcm`). It serves the interface on `127.0.0.1` and opens it
+in your browser; starting it again just reopens the running one. Close its window, press
+Ctrl+C, or use the ⏻ button to stop it. Options: `--port N`, `--no-browser`,
+`--backup-root DIR`.
 
----
-
-## How Antigravity IDE stores conversations
-
-The model below was reverse-engineered on Windows for Antigravity IDE 1.107 with language server 2.5.5. The protobuf field numbers come from the schema descriptors embedded in the IDE's `language_server_windows_x64.exe`, not from guessing.
-
-### Per-conversation data: `%USERPROFILE%\.gemini\antigravity-ide\`
-
-| Path | Content |
+| page | what it does |
 |---|---|
-| `conversations\<id>.db` (+ `-wal`, `-shm`) | **The conversation itself.** SQLite (`trajectory_meta`, `trajectory_metadata_blob`, `steps`, `gen_metadata`, …). Every step is a protobuf `gemini_coder.Step`. |
-| `conversations\<id>.pb` | Older conversations in the language server's encrypted proto store. The IDE still reads these. |
-| `brain\<id>\` | Artifacts (`task.md`, `implementation_plan.md`, `walkthrough.md`, screenshots…), `.system_generated\logs\transcript*.jsonl`, `scratch\`, `.user_uploaded\`, `.tempmediaStorage\`. |
-| `browser_recordings\<id>\` | Browser-agent recordings. Can be gigabytes. |
-| `annotations\<id>.pbtxt` | Title, pin and archive annotations (when present). |
+| **Overview** | one card per installed tool: mode, state counts, problems with one-click fixes |
+| **Tool page** | every session with that tool's states; filter by state / flag / text, sort, select; back up, revive, delete, purge ghost entries, restore, clean up; health check |
+| **Session details** | title, state and what to do about it, files (open in Explorer), backups (restore), other copies found on disk, every prompt typed into it |
+| **Search** | titles, ids, workspaces and prompts across all tools; "message contents & artifacts" searches inside conversations too |
+| **Discover** | searches the disks for stray copies and backups; sessions missing from every tool are grouped by location with a button to bring them back |
+| **Backups** | every archive in the backup folder, whether its session is still present, restore / verify |
+| **Activity** | every operation run, with per-session results |
+| **Settings & tools** | backup folder, supported tools, where they keep their data, their states |
 
-### What the IDE shows: the sidebar index
-
-The sidebar is **not** built by scanning `conversations\`. It comes from one index:
-
-```
-%APPDATA%\Antigravity IDE\User\globalStorage\state.vscdb   (SQLite, table ItemTable)
-  key   antigravityUnifiedStateSync.trajectorySummaries
-  value base64( exa.unified_state_sync_pb.Topic {
-          map<id, Row{ value = base64( exa.jetski_cortex_pb.CascadeTrajectorySummary ) }> } )
-```
-
-The IDE's main process loads this at startup, keeps it in memory and writes it back whenever it changes. Two consequences:
-
-* A conversation can be fully present on disk and still be **missing from the IDE**. This tool calls that `hidden`. On the machine where this was developed, 17 of 33 stored conversations were in that state.
-* Editing `state.vscdb` while the IDE is running is useless, because the IDE overwrites it from memory. The tool never does it.
-
-The same database also holds a few per-conversation extras that the tool backs up and cleans up:
-
-* `antigravityUnifiedStateSync.artifactReview`: artifact review state, keyed by `…/brain/<id>/…` file URI
-* `antigravity.notification.*<id>*`: "already notified" flags
-* `google.antigravity` → `workspaceCascadeMap`: the last conversation used in each workspace
-
-### The running IDE's own API
-
-While the IDE runs, its language server listens on `127.0.0.1` (Connect/JSON over HTTP). It is guarded by the CSRF token that the IDE passes on the server's command line. The tool finds the IDE's main (window-less) server and calls the same methods the IDE UI calls:
-
-| Operation | RPC | Effect |
-|---|---|---|
-| revive / restore | `LanguageServerService/LoadTrajectory {cascadeId}` | Loads the `.db`/`.pb` from disk and pushes its summary into the IDE's sidebar. |
-| delete | `LanguageServerService/DeleteCascadeTrajectory {cascadeId}` | The IDE's own "delete conversation". |
-| verify | `ExtensionServerService/SubscribeToUnifiedStateSyncTopic {topic:"trajectorySummaries"}` | Reads the sidebar exactly as the IDE currently holds it. |
-
-### Legacy "Antigravity" app (`-p legacy`)
-
-The older standalone app keeps data in `~\.gemini\antigravity\` and its index in `agyhub_summaries_proto.pb` (`jetbox_summaries_pb.SummariesState`, a map of id → `CascadeTrajectorySummary`). Its conversations can be backed up, and their archives restore into the IDE profile.
+Long operations run in the background with a progress bar; operations that change data run
+one at a time.
 
 ---
 
-## How each operation works
+## States per tool
 
-The tool picks the mode itself. `agcm list` and the GUI header show which one is active:
+**Claude Code** (no index: `/resume` lists the transcripts of the current folder's project)
 
-* **LIVE**: the IDE is running and reachable. Every sidebar change goes through the RPCs above, so the GUI updates immediately.
-* **OFFLINE**: the IDE is closed. The tool edits the index in `state.vscdb` directly. It writes in a single transaction, after snapshotting the index file to `AGCM_Backups\_state\`. This protects the IDE itself, not your chats, and only the last 5 snapshots are kept.
-* **BLOCKED**: the IDE is running but its language server is unreachable (for example while it is still starting). Sidebar changes are refused, because the IDE would silently undo them.
-
-**Backup** writes one `.agcm` archive (a zip) per conversation, by default to `%USERPROFILE%\AGCM_Backups\<profile>\`:
-
-* The `.db` is copied with SQLite's online backup API, so the copy is consistent even while the IDE is writing to it, and pending WAL content is included.
-* The archive holds everything the conversation owns: store, `brain`, `browser_recordings` (skip with `--no-recordings`) and annotations. It also holds the exact sidebar row and the IDE extras, so a restore brings back the original title and state.
-* Each file's SHA-256 is computed while the file is being written, in a single pass. Already-compressed media is stored rather than recompressed.
-* Archives are written to `*.part` and renamed into place when complete, so a crash never leaves a truncated backup.
-* Backups are incremental by default: unchanged conversations are skipped by fingerprint. Several conversations are archived in parallel (`-j`).
-* `--versioned` keeps timestamped copies instead of one archive per conversation. `agcm verify` re-checks every checksum.
-
-**Restore** does the following:
-
-1. Extracts into a staging folder on the same drive.
-2. Verifies every checksum and runs SQLite `quick_check`.
-3. Moves the files into place and removes stale `-wal`/`-shm` files.
-4. Registers the conversation: `LoadTrajectory` in live mode, or the saved sidebar row in offline mode.
-
-Existing conversations are never overwritten unless you pass `--force`. Even then, the replaced files are kept in `AGCM_Backups\_replaced\`. Archives from the previous version of this tool (`<id>_global_backup.zip`) are also accepted.
-
-**Revive** makes a `hidden` conversation appear in the IDE. In live mode it uses `LoadTrajectory`. In offline mode it rebuilds a `CascadeTrajectorySummary` from the conversation's own `.db`: title from the latest checkpoint step, step count, timestamps, workspace, trajectory id and metadata. These rebuilt summaries were checked field-for-field against summaries the IDE produced. Encrypted `.pb` conversations can only be revived in live mode.
-
-**Delete** makes no backup unless you ask for one with `--backup-first`. It runs in this order:
-
-1. Removes the conversation from the IDE. In live mode this uses `DeleteCascadeTrajectory`, and only for conversations the IDE knows about (orphans are skipped).
-2. Removes every file and folder the conversation owns: its store, `brain`, `browser_recordings` and annotations.
-3. Removes every IDE-side trace (see `agcm/crumbs.py`):
-   * in the global `state.vscdb`: the sidebar row, artifact-review rows, notification flags and the workspace→conversation map;
-   * in every workspace's `state.vscdb`: recent-files history, artifact-editor view state and open editor tabs, re-indexing each tab group's MRU/preview/sticky lists;
-   * the same cleanup in each database's `.backup` twin, which VS Code restores from after a crash.
-4. Checks for residue and reports anything that is left.
-
-The IDE keeps its global state, and the state of any workspace open in a window, in memory while it runs. Those parts are therefore only edited while the IDE is closed. References that had to be left are picked up later: the GUI removes them on its next refresh with the IDE closed, and `agcm clean` does it on demand. `agcm status` shows how many are pending.
-
-Mentions of a deleted conversation *inside other conversations' histories* (for example when another chat talked about it) belong to those chats and are never modified.
-
-**Status meanings**
-
-| status | meaning | fix |
+| state | meaning | what to do |
 |---|---|---|
-| `visible` | on disk and listed by the IDE | – |
-| `hidden` | on disk, not listed by the IDE | `agcm revive` |
-| `ghost` | listed by the IDE, data missing | `agcm purge-ghosts` (or restore a backup) |
-| `orphan` | only leftover `brain`/recording data | back up or delete |
+| `resumable` | offered by `/resume` when Claude Code runs in its project folder | `cd <project>; claude --resume <id>` |
+| `hidden` | started by `claude -p`, the Agent SDK or a background daemon; `/resume` never lists it | `cd <project>; claude --resume <id>` |
+| `stranded` | its project folder no longer exists (moved / renamed / deleted), so `/resume` never offers it | Move it to where the project lives now |
+| `misplaced` | filed under another project's folder | Move it back to its own project |
+| `empty` | saved, but no prompt ever reached the model | delete it |
+| `deleted` | transcript gone (Claude Code's automatic clean-up, or by hand); typed prompts remain in `history.jsonl` | restore a backup, or read the prompts |
+| `unsaved` | only slash commands were run; never saved | delete to forget |
+| `orphan` | only leftover per-session files | back up or delete |
+| flag `● active` | open in a running Claude Code process | agcm will not modify it |
+| flag `⏳ expiring` | Claude Code will delete it within a week (`cleanupPeriodDays`) | back it up, or keep transcripts longer |
+| flag `⚠ damaged lines` | unreadable lines in the transcript (crash while writing) | back it up |
+
+**Claude Desktop** (flags `Code` / `Cowork` say which tab a session belongs to)
+
+| state | meaning | what to do |
+|---|---|---|
+| `listed` | in Desktop's list and opens there | – |
+| `archived` | in Desktop's archive; its conversation is kept | Unarchive (Desktop has none for Cowork tasks) |
+| `background` | a session Cowork runs for itself (Dispatch, radar); never listed | – |
+| `unstarted` | created, but no turn ever ran | delete it |
+| `lost` | listed, but its transcript or task folder is gone | restore a backup, or delete it |
+| `unreadable` | damaged record; Desktop skips it | back it up, then delete it |
+| `orphan` | Cowork task folder without a record | back up or delete |
+| flag `● active` | Claude Desktop, or the session's Claude Code process, is running | agcm only reads and backs up |
+
+**Antigravity CLI (`agy`)**
+
+| state | meaning | what to do |
+|---|---|---|
+| `listed` | on disk and offered by `/resume` | – |
+| `unindexed` | on disk, not in agy's index | Revive (agy re-indexes it) |
+| `sub-agent` | run by a sub-agent of another conversation; agy keeps these out of `/resume` on purpose | `agy --conversation <id>` |
+| `linked` | listed by agy, data stored by another Antigravity app | – |
+| `ghost` | in agy's index, data gone | restore a backup, or purge the entry |
+| `orphan` | only leftover brain / annotation files | back up or delete |
+| `unsaved` | session started but never saved; only its typed prompts remain | read them in the details, delete to forget (shown with the "All" filter) |
+| flag `● active` | open in a running agy process right now | agcm will not modify it |
+
+**Antigravity IDE / legacy app**: `visible`, `hidden` (on disk, missing from the sidebar →
+Revive), `ghost`, `orphan`.
+
+**DeepSeek Harness** (mode `BROKEN` when the app cannot read its session list → Clean up)
+
+| state | meaning | what to do |
+|---|---|---|
+| `listed` | in the app's session list | – |
+| `archived` | in the app's archive; its conversation is kept | Revive to unarchive |
+| `unlisted` | on disk, but no project lists it, so the app never shows it | Revive puts it back into its project's list |
+| `sub-agent` | a sub-agent run, shown inside its parent; backed up and deleted with the parent | – |
+| `missing` | the list names it, but its conversation is gone | restore a backup, or Clean up |
+| `unreadable` | a session folder whose log has no readable first line | back it up, then delete it |
+| flag `● active` | being written right now by the app or the `dsh` CLI | agcm will not modify it |
+| flag `📌 pinned` | pinned in the app | – |
+
+The health check also reports empty conversations, sessions that exist only in backups,
+deferred clean-ups, and differences between agy's two index copies.
 
 ---
+
+## How Claude Code stores sessions
+
+Observed with Claude Code 2.1.x on Windows and read from its code (2.1.311). The same storage
+serves every surface that runs Claude Code: the terminal, the VS Code extension, the Desktop
+app's Code tab, `claude -p` and the Agent SDK. Each record names its surface in `entrypoint`
+(`cli`, `claude-vscode`, `claude-desktop`, `sdk-cli`, `sdk-ts`, `sdk-py`...); agcm shows it
+as "started from".
+
+* `projects\<enc>\<id>.jsonl` is the transcript: one JSON record per line, appended while the
+  session runs (prompts, replies, tool calls, titles, cost, compaction boundaries...). `<enc>`
+  is the folder the session was started in (after resolving links) with every UTF-16 unit
+  outside `[A-Za-z0-9]` turned into `-`; a name over 200 characters is cut to 200 plus `-` and
+  a base-36 hash of the path. On Windows the folder lookup ignores case (`d--Projects-X` serves
+  `D:\Projects\X`).
+* When Claude Code moves a running session to another folder itself, it re-files the
+  transcript and appends `{"type":"relocated","relocatedCwd":...}`; the last such record is
+  the session's folder from then on. A job transcript it sets aside is renamed
+  `<id>.orphaned-<ms>-<hex>.jsonl`; agcm counts it with the session.
+* `projects\<enc>\<id>\` holds sub-agent transcripts, large tool results and workflows;
+  `projects\<enc>\memory\` is the project's memory (per project, not per session).
+* Per session elsewhere: `file-history\<id>\` (the snapshots behind `/rewind`),
+  `session-env\<id>\`, `debug\<id>.txt`, `todos\<id>-agent-*.json` (older versions),
+  `plans\<slug>.md` (slug recorded in the transcript), `%TEMP%\claude\<enc>\<id>\` (scratch).
+* `history.jsonl` holds every prompt typed into any session (`display`, `timestamp`,
+  `project`, `sessionId`) and is appended to on every prompt; `sessions\<pid>.json` registers
+  each running process with its session id and process start time.
+* Nothing indexes sessions: `/resume` scans the folder of the current directory, so renaming
+  or moving a project strands its sessions. It leaves out sessions whose `entrypoint` is
+  `sdk-cli`, `sdk-ts` or `sdk-py` and background-daemon sessions; those open only by id.
+* Claude Code itself deletes transcripts not written to for `cleanupPeriodDays` (default 30,
+  user `settings.json`) when it starts. This is the main way sessions get lost; the typed
+  prompts survive in `history.jsonl`.
+
+What agcm does for Claude Code:
+
+* **Move** re-files the transcript, session folder and set-aside copies under the new
+  project folder and rewrites the `cwd` and `relocatedCwd` recorded in it (and in its
+  sub-agent transcripts); other bytes of the
+  records are left as they are. Optionally the project's memory goes along when no other
+  session is left behind. The health check suggests the new location when a folder with the
+  same name (ignoring case, spaces, `-` and `_`) exists next to the old one or among the
+  projects Claude Code knows.
+* **Back up** archives everything per session listed above except the scratch folder, plus
+  the session's lines of `history.jsonl`; a running session's transcript is copied up to its
+  last complete line. **Restore** puts the files back and merges the prompts into
+  `history.jsonl` in time order.
+* **Delete** removes every per-session file and the session's prompts from `history.jsonl`;
+  the project's memory is kept. `history.jsonl` is only rewritten while no Claude Code process
+  runs; otherwise the change waits for **Clean up**.
+* **Keep longer** sets `cleanupPeriodDays` in Claude Code's `settings.json`, keeping every
+  other setting (never below 1 day).
+* `~/.claude.json` is never written: Claude Code rewrites it constantly.
+
+## How Claude Desktop stores sessions
+
+Read from the code of Claude Desktop 2.42304 for Windows (`%APPDATA%\Claude`; the Microsoft
+Store app keeps the same tree under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`).
+
+* **Code tab**: one record per session, `claude-code-sessions\<account>\<org>\local_<uuid>.json`
+  (title, folders, worktree, model, archived/starred...). The conversation is an ordinary
+  Claude Code transcript in `~\.claude\projects` (entrypoint `claude-desktop`) named by the
+  record's `cliSessionId` (+ `priorCliSessionIds` after `/clear`), so the `claude` tool shows it
+  too. Next to the records: unsent input in `waiting-input\`, imported transcripts waiting in
+  `imported-staging\`, tombstones `deleted_<id>`, and `archived-sessions.idx` (a loading hint).
+* **Cowork**: one record per task, `local-agent-mode-sessions\<account>\<org>\local_<uuid>.json`
+  (the Dispatch orchestrator's in `agent\`), and a task folder next to it named `local_<uuid>`
+  or, for newer tasks, the first 8 hex digits of the id (two tasks can share one). It holds
+  the task's `outputs\`, `uploads\`, an audit log and a whole Claude Code config in `.claude\`
+  with the transcript. `document-baselines\<hash>\` holds more per-task data; the VM image in
+  `vm_bundles\` is never touched.
+* There is no index: Desktop reads every record once when it starts, keeps them in memory and
+  saves them from memory without watching the folders. Changes made while it runs are lost,
+  so agcm only reads and backs up then.
+* Archive keeps the conversation (Cowork also drops the task's uploads). Desktop removes old
+  sessions only when storage clean-up is turned on in its settings, or by an organization's
+  retention policy.
+
+What agcm does for Claude Desktop:
+
+* **Back up** writes one archive per session: the record, the task folder or the Claude Code
+  files of every `cliSessionId`, unsent input and the session's lines of `history.jsonl`.
+  **Restore** puts them back, removes Desktop's tombstones and release markers so the
+  conversation shows again, and merges the prompts into `history.jsonl`.
+* **Unarchive** clears `isArchived` like Desktop's own unarchive (Code tab: also the kept-worktree
+  flags), keeping every other key and Desktop's JSON layout.
+* **Delete** removes the task folder (unless another task shares it) or every per-session Claude
+  Code file, unsent input, document baselines, a scratch folder no other session uses, and the
+  record last. Git worktrees are kept (they may hold uncommitted work), and a copy on claude.ai
+  is not touched; the details say when either exists.
+
+## How DeepSeek Harness stores sessions
+
+Read from the code of DeepSeek Harness 0.2.1 (the `@deepseek-ai/dsh-*` packages in its
+`app.asar`). Everything lives in `~\.dsh` (or `%DSH_HOME%`):
+
+* **Sessions**: `sessions\<project>\<id>\session.v4.jsonl.zstd`, an append-only log of zstd
+  frames with one JSON event per line. The first line is the header (id, creation time,
+  `cwd`, and `parentSession` for sub-agents). `<project>` is the folder path with `\ / :`
+  turned into `-`, wrapped in `--`. Reading it needs zstd: Python 3.14, or the `zstandard`
+  package.
+* **The session list**: `storages\workspace.json` holds the projects (path, title, ordered
+  session ids), their order, and the archived and pinned ids. The app builds it from the
+  session headers once; after that, a session shows only if a project lists it. The app is
+  strict: the whole list fails to load when the file is not plain JSON, and a UTF-8
+  byte-order mark (what Windows PowerShell 5.1 writes) is enough. It also fails when an
+  invariant breaks: a session in two projects, a path claimed twice, or the order and the
+  table disagreeing. The app keeps the list in memory and saves it from there, so agcm changes
+  it only while the app is closed.
+* **Per-session cache**: `storages\session_projcache\sessions\<id>.json` holds the title, the
+  first prompt, the turn outline and stats. It is rebuilt from the log when it is missing.
+* **Shared files**: attachments are content-addressed in `attachments\v1\` and shared by every
+  session; agcm never touches them.
+* **Open sessions**: a session being written holds the named semaphore
+  `Local\dsh-session-lock-<sha256 of its session.lock path>`, so agcm can tell which sessions
+  are open in the app or the CLI. The app itself has archive but no delete.
+
+What agcm does for DeepSeek Harness:
+
+* **Back up** writes one archive per session: its log, its cache and every sub-agent session
+  below it, plus where the list showed it (project, archived, pinned). **Restore** puts the
+  files back and lists the session again in the same place.
+* **Revive** unarchives an archived session, or puts an unlisted one back into its project's
+  list. The project is created the way the app creates one if it is gone.
+* **Delete** removes the session folder, its cache (with set-aside copies), its sub-agents, and
+  its ids from the list.
+* **Clean up** makes the list readable again:
+  * A list the app can't read only because of its encoding is rewritten exactly as the app
+    writes it (`JSON.stringify(doc, null, 2)` plus a newline, UTF-8 without a BOM), keeping
+    every key.
+  * An unparseable list is set aside, so the app rebuilds it from the sessions.
+  * Ids whose sessions are gone are dropped.
+* agcm writes the list only after checking the app's invariants.
+
+## How the Antigravity products store sessions
+
+Reverse-engineered on Windows (IDE 1.107 / language server 2.5.5, agy 1.4.7). Protobuf
+field numbers come from the schema descriptors embedded in the language server binaries.
+
+### Shared by all three
+
+| Path (under the data folder) | Content |
+|---|---|
+| `conversations\<id>.db` (+ `-wal`, `-shm`) | **The conversation.** SQLite (`trajectory_meta`, `trajectory_metadata_blob`, `steps`, …); every step is a protobuf `gemini_coder.Step`. |
+| `conversations\<id>.pb` | Older conversations in the language server's encrypted store. |
+| `brain\<id>\` | Artifacts, `.system_generated\logs\transcript*.jsonl`, `scratch\`, uploads. |
+| `browser_recordings\<id>\` | Browser-agent recordings (can be gigabytes). |
+| `annotations\<id>.pbtxt` | Title / pin / archive annotations. |
+
+The products do **not** list sessions by scanning `conversations\`; each keeps an index, and
+that index is where sessions get lost.
+
+### Antigravity CLI (`agy`)
+
+* The language server runs **inside `agy.exe`** (no separate process, no reachable API: its
+  CSRF token never leaves the process).
+* Index: `jetbox_summaries_proto.pb` (`SummariesState`: id → `CascadeTrajectorySummary`, plus
+  file mod times) **and** its SQLite mirror `conversation_summaries.db`. A mirror row can point
+  into another app's data folder (`app_data_dir` column) — that is a `linked` session.
+* **On every start agy reconciles its index with the files in `conversations\`**: unindexed
+  conversations come back by themselves, ghost rows do not go away. `agy models` starts the
+  language server (and this reconciliation) without opening a conversation or generating
+  anything; Revive and Restore use it so the result is visible immediately.
+* Other per-session traces: `history.jsonl` (every prompt typed, with its conversation id —
+  the only trace of sessions that were never saved), `cache\last_conversations.json`
+  (workspace → last session, used by `agy -c`), `cache\conversation_metadata.json`
+  (`is_internal` marks sub-agent runs), `presence\<id>.lock` (held with `LockFileEx` while a
+  session is open — this is how agcm detects `active` sessions).
+* Sub-agent conversations start with a "message from parent agent" step (step type 101,
+  field 114) carrying the parent conversation id; agcm titles them after their parent.
+
+### Antigravity IDE
+
+* Index: `%APPDATA%\Antigravity IDE\User\globalStorage\state.vscdb`, key
+  `antigravityUnifiedStateSync.trajectorySummaries` (base64 `Topic` → `Row` → base64
+  `CascadeTrajectorySummary`). The IDE keeps it in memory and writes it back, so it is only
+  edited while the IDE is closed. The IDE does **not** re-index on start: a lost row stays
+  lost (`hidden`) until revived.
+* While the IDE runs, agcm uses its language server like the IDE UI does
+  (`LoadTrajectory`, `DeleteCascadeTrajectory`, `SubscribeToUnifiedStateSyncTopic`).
+* Extra traces cleaned on delete: artifact-review rows, notification flags, the
+  workspace → conversation map, and in every workspace's `state.vscdb` the recent-files
+  history, artifact editor state and open tabs — plus each database's `.backup` twin.
+
+### Legacy app
+
+`agyhub_summaries_proto.pb` (same `SummariesState` as agy) plus, in newer builds, a
+`conversation_summaries.db` mirror; both are kept in step.
+
+---
+
+## How the operations behave
+
+agcm picks a mode per tool and shows it on every tool card and page:
+
+* **LIVE** (IDE running, reachable): sidebar changes go through the IDE's language server.
+* **OFFLINE** (tool closed): files, index and traces are edited directly, in transactions.
+  The index file is copied to `AGCM_Backups\_state\<tool>\` while it is rewritten and the copy
+  is removed once the write succeeded (it would still hold the removed entries); only a failed
+  write leaves one behind. Summary databases are compacted after a removal, so deleted rows do
+  not linger in free pages. Deleting a conversation also drops it from agy's list when agy
+  showed it (agy lists conversations stored by the other Antigravity apps).
+* **RUNNING** (agy running): sessions that are not open may be backed up, restored and deleted
+  (their files); agy's shared files (index, history, caches) are left alone and the ids are
+  queued. Clean up finishes them once every agy process has exited; the health check reminds you.
+  `active` sessions are never touched.
+* **BLOCKED** (IDE/legacy running but unreachable): list changes are refused, because the app
+  would silently overwrite them.
+
+**Backup** writes one `.agcm` zip per session to `%USERPROFILE%\AGCM_Backups\<tool>\`: the
+`.db` via SQLite's online backup API (consistent even while being written), brain,
+recordings (can be skipped), annotations, the exact index row and IDE extras.
+Every file is SHA-256 hashed while written; archives are written as `.part` and renamed;
+unchanged sessions are skipped; archives are written in parallel; Verify re-checks them.
+
+**Restore** stages on the same drive, verifies checksums and SQLite integrity, moves files
+into place (never overwriting unless "replace existing" is ticked, which keeps the replaced copy in
+`AGCM_Backups\_replaced\`), then lists the session the tool's own way. An archive goes back
+into the tool it came from unless another one is chosen; IDE and agy share the conversation
+format. Import brings a session in from a stray data folder found by Discover, through a
+temporary verified archive, without modifying the source.
+
+**Delete** makes no backup unless "Write a backup of each one first" is ticked. It removes the session from the
+tool's list, deletes every file it owns, removes every trace listed above, and finally checks
+for residue and reports anything left.
+
+**Discover** walks the home folder and every other fixed drive ("Also walk the whole system drive" adds the
+system drive) for Antigravity-style data folders — installed tools' own and stray copies — and
+for `.agcm` / pre-2.0 `*_global_backup.zip` archives. The result is saved to
+`%LOCALAPPDATA%\agcm\discovery.json` and shown again on later visits. Sessions that exist only
+there are listed per location with a button that brings them back.
+
+Reading never leaves files behind: databases without a live WAL are opened immutable, so no
+`-wal`/`-shm` companions are created.
+
+---
+
+## Adding a tool
+
+Implement `agcm.base.Provider` (states, flags, capabilities, `open()`, `doctor()`, `search()`,
+`details()`, `session_ops()`; findings carry `Action`s that become buttons) and register it
+in `agcm/registry.py`. The web interface renders whatever the provider declares:
+`session_ops()` decides which buttons a session gets, a details row labelled `open with`
+becomes a copy button. `agcm/claudecode/` is the smallest complete example.
 
 ## Running from source
 
 ```
-pip install -r requirements.txt
-python -m agcm list          # CLI
-python app.py                # GUI
+pip install -r requirements.txt     # PyInstaller for build.bat, zstandard to read DeepSeek Harness logs
+python -m agcm                       # starts the web interface
+pip install .                        # or install it: then just run `agcm`
 python -m unittest discover -s tests -v
+set AGCM_LIVE_AGY=1 && python -m unittest tests.test_agy_live -v   # against the real agy
 ```
 
-The tests run a real offline backup → delete → restore → revive cycle on a copy of one of your conversations, inside a throwaway `USERPROFILE`/`APPDATA`. Your real data is not touched.
-
-`build.bat` produces `dist\AntiGravityChatManager.exe` (GUI) and `dist\agcm.exe` (CLI) with PyInstaller.
+The tests run on copies of real conversations inside throwaway home folders; your data is not
+touched; the web test drives the real HTTP server against such a sandbox. The live test starts the real `agy` (only `agy models`: no conversation, no
+generation) against such a sandbox. `build.bat` builds `dist\agcm.exe` with PyInstaller (the Python standard library, plus
+`zstandard` when installed; the page uses no external resources).
 
 ## Limits
 
-* Only Windows is supported.
-* Absolute paths recorded *inside* a conversation (for example artifact links in its steps) are kept as-is. When restoring onto a different user account, the tool rewrites the artifact-review keys, but not the history itself.
-* The renderer's `Local Storage` may still hold unsent draft comments for a deleted conversation. They are harmless and are not edited.
+* Windows only.
+* The interface listens on 127.0.0.1 only and every API call needs the token embedded in the
+  page, so other web sites and other machines cannot use it.
+* Absolute paths recorded *inside* a conversation's history are kept as they are.
+* agy's live state cannot be changed from outside; changes to its shared files wait until it
+  is closed.

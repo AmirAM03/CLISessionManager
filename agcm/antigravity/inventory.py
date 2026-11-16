@@ -1,8 +1,9 @@
 """
 Builds the complete picture of every conversation in a profile by merging:
   * trajectory stores   conversations/<id>.db | <id>.pb   (the conversation itself)
-  * sidebar index        what the IDE lists (offline copy, or live when IDE runs)
+  * list index           what the product lists (offline copy, or live when the IDE runs)
   * satellite data       brain/<id>/, browser_recordings/<id>/, annotations/<id>.pbtxt
+  * agy only             prompt history, sub-agent metadata, presence locks (agyfiles.py)
 """
 
 import json
@@ -12,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from . import convdb, index as index_mod
+from . import agyfiles, convdb, index as index_mod, profiles
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -20,6 +21,11 @@ VISIBLE = "visible"   # store on disk + listed in sidebar
 HIDDEN = "hidden"     # store on disk, missing from sidebar -> revivable
 GHOST = "ghost"       # listed in sidebar, store missing -> broken entry
 ORPHAN = "orphan"     # only leftover brain/recording data
+INTERNAL = "internal" # agy sub-agent conversation, kept out of /resume by design
+LINKED = "linked"     # listed by this product, data stored by another Antigravity app
+UNSAVED = "unsaved"   # agy session that never reached disk; only typed prompts remain
+
+ACTIVE = "active"     # flag: open in a running agy process right now
 
 
 @dataclass
@@ -41,6 +47,9 @@ class Conversation:
     sizes: dict = field(default_factory=dict)
     meta: object = None              # convdb.ConvMeta when readable
     summary: object = None           # models.Summary from the index
+    flags: set = field(default_factory=set)
+    prompts: list = field(default_factory=list)   # agy history entries
+    data_dir: str = ""               # where the conversation's files live
 
     @property
     def size(self):
@@ -112,12 +121,19 @@ def discover_ids(profile):
             ids.add(stem)
     for root in (profile.brain_dir, profile.recordings_dir):
         ids.update(n for n in _listdir(root) if UUID_RE.match(n))
+    for name in _listdir(profile.annotations_dir):
+        stem = name.split(".", 1)[0]
+        if UUID_RE.match(stem):
+            ids.add(stem)
     return ids
 
 
-def _describe(profile, cid, idx_summary):
+def _describe(profile, cid, idx_summary, home_profile=None):
+    """home_profile: the profile whose data dir holds the files (another app for linked rows)."""
     c = Conversation(id=cid)
-    paths = profile.per_conversation_paths(cid)
+    home_profile = home_profile or profile
+    c.data_dir = home_profile.data_dir
+    paths = home_profile.per_conversation_paths(cid)
     db = paths["db"][0]
     pb = paths["pb"][0]
     if os.path.isfile(db):
@@ -141,12 +157,17 @@ def _describe(profile, cid, idx_summary):
     s = idx_summary
     c.summary = s
     if s is not None:
-        c.title, c.title_source = s.display_title, "index"
+        if s.display_title:
+            c.title, c.title_source = s.display_title, "index"
         c.step_count = s.step_count
         c.created, c.modified = s.created, s.last_modified
         c.workspace = s.workspaces[0] if s.workspaces else ""
         c.parent_id = s.parent_id
         c.archived, c.pinned = s.annotations.archived, s.annotations.pinned
+    if not c.title:
+        t = agyfiles.annotation_title(home_profile, cid)
+        if t:
+            c.title, c.title_source = t, "annotation"
     if c.meta is not None:
         m = c.meta
         if not c.title and m.title:
@@ -186,22 +207,57 @@ def scan(profile, live_session=None, idx=None):
         # while the IDE runs, its in-memory sidebar is authoritative
         listed = dict(sidebar)
 
-    ids = discover_ids(profile) | set(listed)
+    jetbox = profile.index_kind == "jetbox"
+    prompts = agyfiles.history(profile) if jetbox else {}
+    internal = {k for k, v in agyfiles.metadata(profile).items()
+                if isinstance(v, dict) and v.get("is_internal")} if jetbox else set()
+    presence = agyfiles.presence_ids(profile) if jetbox else set()
+    foreign = getattr(idx, "foreign", {})
+
+    def home_of(cid):
+        if cid in foreign:
+            return profiles.by_app_data_dir(foreign[cid])
+        return None
+
+    ids = discover_ids(profile) | set(listed) | set(prompts) | presence
     with ThreadPoolExecutor(max_workers=min(16, (os.cpu_count() or 4) * 2)) as ex:
-        convs = list(ex.map(lambda cid: _describe(profile, cid, listed.get(cid)), sorted(ids)))
+        convs = list(ex.map(lambda cid: _describe(profile, cid, listed.get(cid), home_of(cid)), sorted(ids)))
 
     for c in convs:
         c.in_index = c.id in idx.summaries
         c.in_live_sidebar = (c.id in sidebar) if sidebar is not None else None
+        c.prompts = prompts.get(c.id, [])
+        if c.id in presence and agyfiles.is_held(os.path.join(profile.presence_dir, c.id + ".lock")):
+            c.flags.add(ACTIVE)
         shown = c.id in listed
-        if c.store and shown:
+        has_leftovers = any(c.sizes.get(k) for k in ("brain", "recordings", "annotations"))
+        if c.store and c.id in foreign:
+            c.status = LINKED
+        elif c.store and c.id in internal:
+            c.status = INTERNAL
+        elif c.store and shown:
             c.status = VISIBLE
         elif c.store:
             c.status = HIDDEN
         elif shown:
             c.status = GHOST
-        else:
+        elif has_leftovers:
             c.status = ORPHAN
+        else:
+            c.status = UNSAVED
+        if c.title == "(untitled)" and c.prompts:
+            t = agyfiles.first_prompt(c.prompts)
+            if t:
+                c.title, c.title_source = t, "history"
+        if c.prompts and not c.modified and c.prompts[-1].get("time"):
+            c.modified = datetime.fromtimestamp(c.prompts[-1]["time"] / 1000, tz=timezone.utc)
+
+    by_id = {c.id: c for c in convs}
+    for c in convs:
+        if c.title == "(untitled)" and c.parent_id:
+            parent = by_id.get(c.parent_id)
+            c.title = f"sub-agent of: {parent.title if parent else c.parent_id[:8]}"
+            c.title_source = "parent"
 
     epoch = datetime.fromtimestamp(0, tz=timezone.utc)
     convs.sort(key=lambda c: c.modified or epoch, reverse=True)
@@ -209,15 +265,25 @@ def scan(profile, live_session=None, idx=None):
 
 
 def resolve(convs, token):
-    """Match a user-supplied reference: list number (1-based), full id or unique prefix."""
+    """Match a user-supplied reference: list number (1-based, "#12" or "12"), full id or
+    unique id prefix. A bare number that is also an id prefix must be written as #n."""
     token = token.strip().lower()
-    # "#12" or a short number is a list position; anything else is an id (prefix)
-    if token.startswith("#") or (token.isdigit() and len(token) <= 4):
-        n = int(token.lstrip("#"))
+    if token.startswith("#"):
+        n = token[1:]
+        if not n.isdigit():
+            raise LookupError(f"'{token}' is not a list number")
+        n = int(n)
         if 1 <= n <= len(convs):
             return convs[n - 1]
         raise LookupError(f"no conversation #{n}")
     hits = [c for c in convs if c.id.startswith(token)]
+    if token.isdigit() and len(token) <= 4:
+        n = int(token)
+        if 1 <= n <= len(convs):
+            if hits:
+                raise LookupError(f"'{token}' is both list number #{n} and an id prefix; "
+                                  f"write #{n} or a longer id")
+            return convs[n - 1]
     if len(hits) == 1:
         return hits[0]
     if not hits:

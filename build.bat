@@ -1,6 +1,8 @@
 @echo off
-echo Building AntiGravity Chat Manager...
-pyinstaller --noconfirm --onefile --windowed --name "AntiGravityChatManager" app.py || exit /b 1
-pyinstaller --noconfirm --onefile --console --name "agcm" agcm_cli.py || exit /b 1
+echo Building agcm (AntiGravity Chat Manager)...
+pyinstaller --noconfirm --onefile --console --name "agcm" --icon NONE ^
+  --add-data "agcm\web\static;agcm\web\static" ^
+  --exclude-module tkinter --exclude-module customtkinter --exclude-module rich ^
+  agcm_app.py || exit /b 1
 echo.
-echo Build complete: dist\AntiGravityChatManager.exe (GUI) and dist\agcm.exe (CLI)
+echo Build complete: dist\agcm.exe

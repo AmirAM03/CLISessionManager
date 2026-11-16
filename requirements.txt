@@ -1,3 +1,2 @@
-customtkinter>=5.2.2
-rich>=13.0
 pyinstaller>=6.20.0
+zstandard>=0.22   # DeepSeek Harness session logs (Python 3.14+ has zstd built in)

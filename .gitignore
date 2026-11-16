@@ -8,6 +8,12 @@ build/
 dist/
 *.spec
 
+# Packaging / tooling
+*.egg-info/
+.venv/
+.pytest_cache/
+.claude/settings.local.json
+
 # Conversation backups and private AntiGravity data — never commit
 *.zip
 *.agcm

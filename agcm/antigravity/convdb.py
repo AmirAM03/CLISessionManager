@@ -12,12 +12,18 @@ inspected offline; they are handled as opaque files.
 """
 
 import os
+import re
 import sqlite3
+import urllib.parse
 from dataclasses import dataclass, field
 
 from . import wire
 
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
 STEP_USER_INPUT = 14
+STEP_PARENT_MESSAGE = 101           # first step of a sub-agent conversation
+PARENT_MESSAGE_FIELD = 114          # gemini_coder.Step: message from the parent agent
 STEP_CHECKPOINT = 23
 STEP_FIELD_CHECKPOINT = 30          # gemini_coder.Step.checkpoint
 CHECKPOINT_TITLE = 10               # CortexStepCheckpoint.conversation_title
@@ -42,8 +48,16 @@ class ConvMeta:
 
 
 def _connect_ro(path):
-    # immutable=1 would ignore a live WAL; plain read-only honours it.
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    """Read-only connection that leaves no trace.
+
+    A plain mode=ro open of a WAL database creates empty -wal/-shm files it cannot
+    remove again. When no -wal exists there is no pending content to honour (WAL
+    writers never touch the main file without one), so the file is opened immutable
+    and nothing is created. A live -wal is honoured through a normal read-only open."""
+    uri = "file:" + urllib.parse.quote(os.path.abspath(path).replace("\\", "/"), safe="/:")
+    if os.path.exists(path + "-wal"):
+        return sqlite3.connect(uri + "?mode=ro", uri=True, timeout=5)
+    return sqlite3.connect(uri + "?mode=ro&immutable=1", uri=True, timeout=5)
 
 
 def _step_time(meta_blob):
@@ -62,6 +76,16 @@ def title_from_checkpoint(payload):
         intent = wire.as_str(wire.first(cp, CHECKPOINT_USER_INTENT, b"")).strip()
         title = intent.splitlines()[0].strip() if intent else ""
     return title
+
+
+def parent_from_message(payload):
+    """Parent conversation id from a sub-agent's first step (field 114 -> 4 -> 3)."""
+    try:
+        msg = wire.first(payload, PARENT_MESSAGE_FIELD)
+        ref = wire.first(msg, 4) if msg else None
+        return wire.as_str(wire.first(ref, 3, b"")) if ref else ""
+    except ValueError:
+        return ""
 
 
 def read_meta(path):
@@ -102,6 +126,12 @@ def read_meta(path):
             m.last_user_input_step = r[0]
             m.last_user_input = _step_time(r[1])
 
+        if not m.parent_id:
+            r = con.execute("SELECT step_payload FROM steps WHERE step_type = ? ORDER BY idx LIMIT 1",
+                            (STEP_PARENT_MESSAGE,)).fetchone()
+            if r and r[0]:
+                m.parent_id = parent_from_message(bytes(r[0]))
+
         for (payload,) in con.execute(
             "SELECT step_payload FROM steps WHERE step_type = ? ORDER BY idx DESC",
             (STEP_CHECKPOINT,),
@@ -112,6 +142,8 @@ def read_meta(path):
                     break
     finally:
         con.close()
+    if not UUID_RE.match(m.parent_id or "") or m.parent_id == m.cascade_id:
+        m.parent_id = ""        # field 5 can also hold a task reference ("<id>/task-10")
     if not m.last_modified:
         from datetime import datetime, timezone
         m.last_modified = datetime.fromtimestamp(os.path.getmtime(path), tz=timezone.utc)
@@ -141,3 +173,31 @@ def integrity_ok(path):
         return con.execute("PRAGMA quick_check").fetchone()[0] == "ok"
     finally:
         con.close()
+
+
+def _snippet(data, pos, length, width=70):
+    lo, hi = max(0, pos - width), min(len(data), pos + length + width)
+    text = data[lo:hi].decode("utf-8", "ignore")
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    return " ".join(text.split())
+
+
+def search_steps(path, query, limit=3):
+    """Find *query* (case-insensitive for ASCII) inside a conversation's steps.
+    Returns [(step_index, snippet)]."""
+    needle = query.lower().encode("utf-8")
+    hits = []
+    con = _connect_ro(path)
+    try:
+        for idx, payload in con.execute("SELECT idx, step_payload FROM steps ORDER BY idx"):
+            if not payload:
+                continue
+            data = bytes(payload)
+            pos = data.lower().find(needle)
+            if pos >= 0:
+                hits.append((idx, _snippet(data, pos, len(needle))))
+                if len(hits) >= limit:
+                    break
+    finally:
+        con.close()
+    return hits

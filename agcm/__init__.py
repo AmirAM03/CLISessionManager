@@ -1,3 +1,4 @@
-"""AntiGravity Chat Manager — backup, restore and manage AntiGravity agent conversations."""
+"""AntiGravity Chat Manager — a local web app that finds, backs up, restores, revives and deletes
+agent sessions of agentic tools (Antigravity CLI agy, Antigravity IDE, ...)."""
 
-__version__ = "2.0.0"
+__version__ = "3.1.0"

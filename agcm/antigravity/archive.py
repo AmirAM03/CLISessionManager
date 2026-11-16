@@ -26,7 +26,8 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 
-from . import __version__, convdb
+from .. import __version__
+from . import convdb
 
 FORMAT = "agcm-backup"
 FORMAT_VERSION = 1
@@ -119,7 +120,7 @@ def _iso(dt):
     return dt.isoformat() if dt else None
 
 
-def _write_member(zf, abs_path, arcname, level):
+def write_member(zf, abs_path, arcname, level):
     ext = os.path.splitext(arcname)[1].lower()
     compress = zipfile.ZIP_STORED if ext in STORED_EXT else zipfile.ZIP_DEFLATED
     st = os.stat(abs_path)
@@ -141,6 +142,31 @@ def _write_member(zf, abs_path, arcname, level):
     return {"path": arcname[len("data/"):], "size": size, "sha256": h.hexdigest(), "mtime": st.st_mtime}
 
 
+def write_files(out_path, sources, manifest, level=6, progress=None):
+    """Zip *sources* [(abs path, archive path)] under data/ with *manifest* (its files
+    and total_bytes filled in) into *out_path* atomically. Returns the manifest."""
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    part = out_path + ".part"
+    files = []
+    try:
+        with zipfile.ZipFile(part, "w", allowZip64=True) as zf:
+            for abs_path, rel in sources:
+                files.append(write_member(zf, abs_path, "data/" + rel, level))
+                if progress:
+                    progress(files[-1]["size"])
+            manifest = dict(manifest, total_bytes=sum(f["size"] for f in files), files=files)
+            zf.writestr("manifest.json", json.dumps(manifest, indent=1, ensure_ascii=False),
+                        compress_type=zipfile.ZIP_DEFLATED)
+        os.replace(part, out_path)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+    return manifest
+
+
 def create(profile, conv, out_path, index_row=None, crumbs=None, include_recordings=True,
            level=6, progress=None):
     """Write an archive for *conv* to *out_path* atomically. Returns the manifest."""
@@ -160,7 +186,7 @@ def create(profile, conv, out_path, index_row=None, crumbs=None, include_recordi
                 if rel.endswith(".db") and rel.startswith("conversations"):
                     src = os.path.join(snap_dir, os.path.basename(abs_path))
                     convdb.snapshot(abs_path, src)
-                entry = _write_member(zf, src, "data/" + rel.replace(os.sep, "/"), level)
+                entry = write_member(zf, src, "data/" + rel.replace(os.sep, "/"), level)
                 if src != abs_path:
                     entry["mtime"] = os.stat(abs_path).st_mtime
                 files.append(entry)
@@ -258,12 +284,13 @@ def _safe_rel(rel):
     return rel
 
 
-def extract(path, profile, manifest, overwrite=False, trash_dir=None):
+def extract(path, profile, manifest, overwrite=False, trash_dir=None, item_depth=lambda rel: 2):
     """Verify and move the archive's files into *profile*. Returns list of written paths.
 
     Staging happens inside the target data dir so the final moves are same-volume
-    renames. Existing items are only replaced when *overwrite*; they are moved to
-    *trash_dir* first so nothing is lost.
+    renames. Items (the first *item_depth(rel)* path components: conversations/<id>.db,
+    brain/<id>, ...) are moved as a whole. Existing items are only replaced when
+    *overwrite*; they are moved to *trash_dir* first so nothing is lost.
     """
     cid = manifest["conversation"]["id"]
     os.makedirs(profile.data_dir, exist_ok=True)
@@ -294,27 +321,29 @@ def extract(path, profile, manifest, overwrite=False, trash_dir=None):
         if os.path.isfile(db) and not convdb.integrity_ok(db):
             raise ArchiveError("restored conversation database failed integrity check")
 
-        # move top-level items (conversations/<id>.*, brain/<id>, ...) into place
-        for top in sorted(os.listdir(stage)):
-            for item in sorted(os.listdir(os.path.join(stage, top))):
-                src = os.path.join(stage, top, item)
-                dst = os.path.join(profile.data_dir, top, item)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                if os.path.exists(dst):
-                    if not overwrite:
-                        raise ArchiveError(f"{os.path.relpath(dst, profile.data_dir)} already exists")
-                    if trash_dir:
-                        tdst = os.path.join(trash_dir, top, item)
-                        os.makedirs(os.path.dirname(tdst), exist_ok=True)
-                        shutil.move(dst, tdst)
-                    else:
-                        remove_path(dst)
-                if top == "conversations" and item.endswith(".db"):
-                    for suffix in ("-wal", "-shm", "-journal"):
-                        if os.path.exists(dst + suffix):
-                            remove_path(dst + suffix)     # stale companions would corrupt the snapshot
-                os.replace(src, dst)
-                written.append(dst)
+        # move the items (conversations/<id>.*, brain/<id>, ...) into place
+        items = sorted({tuple(_safe_rel(f["path"]).split("/")[:item_depth(f["path"])]) for f in manifest["files"]})
+        for item in items:
+            src = os.path.join(stage, *item)
+            dst = os.path.join(profile.data_dir, *item)
+            if not os.path.lexists(src):
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.path.exists(dst):
+                if not overwrite:
+                    raise ArchiveError(f"{os.path.relpath(dst, profile.data_dir)} already exists")
+                if trash_dir:
+                    tdst = os.path.join(trash_dir, *item)
+                    os.makedirs(os.path.dirname(tdst), exist_ok=True)
+                    shutil.move(dst, tdst)
+                else:
+                    remove_path(dst)
+            if item[0] == "conversations" and item[-1].endswith(".db"):
+                for suffix in ("-wal", "-shm", "-journal"):
+                    if os.path.exists(dst + suffix):
+                        remove_path(dst + suffix)     # stale companions would corrupt the snapshot
+            os.replace(src, dst)
+            written.append(dst)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     return written

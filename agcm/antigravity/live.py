@@ -33,7 +33,7 @@ CREATE_NO_WINDOW = 0x08000000
 _PS_SCRIPT = r"""
 $ErrorActionPreference='SilentlyContinue'
 $ls = @(Get-CimInstance Win32_Process -Filter "Name like 'language_server%'" | ForEach-Object { @{ pid = $_.ProcessId; cmd = $_.CommandLine } })
-$ide = @(Get-Process | Where-Object { $_.Path -and ($_.ProcessName -like 'Antigravity*') } | ForEach-Object { @{ pid = $_.Id; name = $_.ProcessName + '.exe' } })
+$ide = @(Get-Process | Where-Object { $_.Path -and (($_.ProcessName -like 'Antigravity*') -or ($_.ProcessName -eq 'agy')) } | ForEach-Object { @{ pid = $_.Id; name = $_.ProcessName + '.exe' } })
 @{ ls = $ls; ide = $ide } | ConvertTo-Json -Depth 4 -Compress
 """
 
@@ -98,9 +98,14 @@ def open_workspace_ids(profile, snap):
     return out
 
 
-def ide_running(profile, snap=None):
+def running_pids(profile, snap=None):
     snap = snap or snapshot_processes()
-    return any(p.get("name", "").lower() == profile.process_name.lower() for p in snap.ide_processes)
+    names = {n.lower() for n in profile.process_names}
+    return [p.get("pid") for p in snap.ide_processes if p.get("name", "").lower() in names]
+
+
+def ide_running(profile, snap=None):
+    return bool(running_pids(profile, snap))
 
 
 # --- Connect protocol ------------------------------------------------------
@@ -180,7 +185,10 @@ class LiveSession:
 
 
 def connect(profile, snap=None):
-    """Find the IDE's main language server for *profile*. Returns LiveSession or None."""
+    """Find the IDE's main language server for *profile*. Returns LiveSession or None.
+
+    agy embeds its language server and keeps the CSRF token in memory, so it has no
+    reachable live API; only products with a separate language_server process do."""
     snap = snap or snapshot_processes()
     candidates = []
     for p in snap.language_servers:
