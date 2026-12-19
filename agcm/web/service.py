@@ -487,10 +487,19 @@ class Service:
             for cid in missing:
                 j.add(result_dict(Result(False, cid, "not found (it may have changed; refresh)"), p))
             j.progress(total=len(targets))
-            for s in targets:
+            groups = (mgr.delete_groups(targets) if kind == "delete" and hasattr(mgr, "delete_groups")
+                      else ((s, []) for s in targets))
+            for s, covered in groups:
                 j.progress(text=f"{verb} {s.title}")
-                j.add(self._guarded(lambda: each(mgr, s), p, s))
-                j.progress(advance=1)
+                result = self._guarded(lambda: each(mgr, s), p, s)
+                j.add(result)
+                for child in covered:
+                    if result["ok"]:
+                        outcome = Result(True, child.id, "deleted with its parent", [f"included with {s.id}"])
+                    else:
+                        outcome = Result(False, child.id, "parent delete failed", [result["message"]])
+                    j.add(result_dict(outcome, p, child.title))
+                j.progress(advance=1 + len(covered))
             j.progress(text="")
 
         return self._start(kind, f"{verb} {len(ids)} {p.key} session(s)", fn)

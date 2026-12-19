@@ -16,6 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 import zipfile
@@ -23,7 +24,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agcm.deepseekharness import ops, store as st  # noqa: E402
+from agcm.deepseekharness import ops, provider, store as st  # noqa: E402
 
 try:
     import zstandard
@@ -175,6 +176,12 @@ class DshSandbox(unittest.TestCase):
         self.assertEqual(len([n for n in os.listdir(os.path.join(self.home, "storages"))
                               if n.startswith("workspace.json.broken-")]), 1)
 
+    def test_malformed_list_does_not_crash_the_scan(self):
+        self._registry(None, b'{"unit": {"name": "workspace", "version": 2}, "tables": 5, "global": {}}')
+        m = self.mgr()
+        self.assertEqual(self.sessions()[self.ok].status, "unlisted")
+        self.assertEqual(provider.DeepSeekHarnessProvider(self.home).mode(m).key, "broken")
+
     def test_backup_delete_restore_round_trip(self):
         s = self.sessions()
         r = self.mgr().backup(s[self.ok])
@@ -184,7 +191,7 @@ class DshSandbox(unittest.TestCase):
             manifest = json.loads(zf.read("manifest.json"))
         self.assertTrue(any(self.grandkid in n for n in names))                     # sub-agents of sub-agents too
         self.assertEqual(manifest["listing"], {"workspace": self.proj, "workspace_title": "proj", "archived": False,
-                                               "pinned": True})
+                                               "pinned": True, "after": None})
         self.assertFalse(self.mgr(running=True).delete(s[self.ok]).ok)
         r = self.mgr().delete(s[self.ok])
         self.assertTrue(r.ok, r)
@@ -203,6 +210,76 @@ class DshSandbox(unittest.TestCase):
         _, doc = self._read_registry()
         self.assertEqual(doc["tables"]["workspaces"][self.wid]["sessionIds"][0], self.ok)
         self.assertEqual(doc["global"]["pinnedSessionIds"], [self.ok])
+        # a session in the middle of its list goes back to the same place, not to the top
+        self.assertTrue(self.mgr().delete(self.sessions()[self.arch], backup_first=True).ok)
+        arch = [n for n in os.listdir(os.path.join(self.backups, ops.KEY)) if self.arch in n][0]
+        self.assertTrue(self.mgr().restore(os.path.join(self.backups, ops.KEY, arch)).ok)
+        ids = self._read_registry()[1]["tables"]["workspaces"][self.wid]["sessionIds"]
+        self.assertEqual(ids[ids.index(self.ok) + 1], self.arch)
+
+    def test_bulk_backup_delete_restore_preserves_visibility(self):
+        from agcm.web.service import Service
+
+        svc = Service(self.backups)
+        # A descendant can appear before its parent in the selection.
+        ids = [self.grandkid, self.arch, self.kid, self.ok, self.loose]
+        with mock.patch.object(st, "app_running", return_value=False):
+            deletion = self._finished_job(svc, svc.op_delete({"tool": "dsh", "ids": ids, "backup_first": True}))
+            self.assertEqual((deletion["ok"], deletion["failed"], deletion["done"]), (len(ids), 0, len(ids)))
+            results = {r["id"]: r for r in deletion["results"]}
+            self.assertCountEqual(results, ids)
+            for sid in (self.kid, self.grandkid):
+                self.assertEqual(results[sid]["message"], "deleted with its parent")
+            self.assertTrue(set(ids).isdisjoint(self.sessions()))
+            self.assertTrue(set(ids).isdisjoint(st.Registry(st.Store().registry_file).listed_ids()))
+
+            folder = os.path.join(self.backups, ops.KEY)
+            paths = [os.path.join(folder, name) for name in os.listdir(folder)]
+            self.assertEqual(len(paths), 3)  # one archive per top-level session
+            verify = self._finished_job(svc, svc.op_verify({"paths": paths}))
+            self.assertEqual((verify["ok"], verify["failed"]), (3, 0))
+            restored = self._finished_job(svc, svc.op_restore({"tool": "dsh", "paths": paths}))
+            self.assertEqual((restored["ok"], restored["failed"]), (3, 0))
+
+        sessions = self.sessions()
+        self.assertEqual({sid: sessions[sid].status for sid in ids}, {
+            self.ok: ops.LISTED, self.arch: ops.ARCHIVED, self.loose: ops.UNLISTED,
+            self.kid: ops.SUBAGENT, self.grandkid: ops.SUBAGENT,
+        })
+        self.assertEqual(sessions[self.kid].parent_id, self.ok)
+        self.assertEqual(sessions[self.grandkid].parent_id, self.kid)
+        self.assertEqual(sessions[self.loose].prompts[0]["text"], "forgotten one")
+        self.assertTrue(sessions[self.ok].pinned)
+        reg = st.Registry(st.Store().registry_file)
+        self.assertEqual(reg.problem, "")
+        self.assertEqual(reg.listed_ids() & set(ids), {self.ok, self.arch})
+
+    def test_bulk_delete_reports_parent_failure_to_selected_descendant(self):
+        from agcm.web.service import Service
+
+        svc = Service(self.backups)
+        active_folder = self.sessions()[self.grandkid].folder
+        with (mock.patch.object(st, "app_running", return_value=False),
+              mock.patch.object(st, "session_open", side_effect=lambda path: path == active_folder)):
+            # The grandchild is covered even though its immediate parent is outside the selection.
+            job = self._finished_job(svc, svc.op_delete({"tool": "dsh", "ids": [self.grandkid, self.ok],
+                                                        "backup_first": True}))
+            self.assertEqual((job["ok"], job["failed"]), (0, 2))
+            results = {r["id"]: r for r in job["results"]}
+            self.assertIn("being written", results[self.ok]["message"])
+            self.assertEqual(results[self.grandkid]["message"], "parent delete failed")
+        self.assertTrue({self.ok, self.kid, self.grandkid}.issubset(self.sessions()))
+        self.assertFalse(os.path.exists(self.backups))
+
+    def _finished_job(self, svc, started):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            job = svc.job(started["id"])
+            if job["status"] in ("done", "failed"):
+                self.assertEqual(job["status"], "done", job)
+                return job
+            time.sleep(0.01)
+        self.fail(f"job {started['id']} did not finish")
 
     def _only_archive(self):
         folder = os.path.join(self.backups, ops.KEY)

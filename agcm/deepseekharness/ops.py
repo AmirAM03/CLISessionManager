@@ -245,8 +245,10 @@ class Manager:
         """Where the session list shows *conv*, so a restore can list it again."""
         wid = self.registry.owner(conv.id)
         w = self.registry.workspaces.get(wid) or {}
+        ids = w.get("sessionIds") or []
+        i = ids.index(conv.id) if conv.id in ids else 0
         return {"workspace": w.get("path"), "workspace_title": w.get("title"), "archived": conv.archived,
-                "pinned": conv.pinned}
+                "pinned": conv.pinned, "after": ids[i - 1] if i > 0 else None}
 
     def backup(self, conv, out_dir=None, include_recordings=True, incremental=True, level=6, stable_name=True,
                progress=None):
@@ -308,8 +310,9 @@ class Manager:
         conv = self.find(cid)
         if conv is None:
             return Result(False, cid, "restored, but the session is not found afterwards", details)
-        if register and conv.status == UNLISTED:
-            details += self._list(conv, manifest.get("listing") or {})
+        listing = manifest.get("listing") or {}
+        if register and conv.status == UNLISTED and listing.get("workspace"):
+            details += self._list(conv, listing)
             conv = self.find(cid) or conv
         return Result(True, cid, f"restored ({conv.status})", details)
 
@@ -322,7 +325,7 @@ class Manager:
         if not cwd or not os.path.isdir(cwd):
             return [f"not listed: its project folder {cwd or '(none)'} no longer exists"]
         reg = self.registry
-        where = reg.attach(conv.id, cwd)
+        where = reg.attach(conv.id, cwd, after=listing.get("after"))
         if listing.get("archived"):
             reg.set_archived(conv.id, True)
         elif listing.get("pinned"):
@@ -348,13 +351,30 @@ class Manager:
         return Result(False, conv.id, f"nothing to revive ({conv.status})")
 
     # -- delete ------------------------------------------------------------------------
+    def delete_groups(self, targets):
+        """Group selected descendants under their outermost selected ancestor."""
+        selected = {conv.id: conv for conv in targets}
+        parents = {conv.id: conv.parent_id for conv in self.scan()}
+        groups = {}
+        for conv in targets:
+            root = conv.id
+            parent = parents.get(root)
+            while parent:
+                if parent in selected:
+                    root = parent
+                parent = parents.get(parent)
+            covered = groups.setdefault(root, [])
+            if conv.id != root:
+                covered.append(conv)
+        return [(selected[root], covered) for root, covered in groups.items()]
+
     def delete(self, conv, backup_first=False):
         """Remove a session everywhere: its folder, its cache, its sub-agents and its place
         in the session list. No backup unless *backup_first*."""
         refused = self._refuse(conv, "delete")
         if refused:
             return refused
-        tree = self.subtree(conv) if conv.store else [conv]
+        tree = self.subtree(conv) if conv.folder else [conv]
         busy = [c.id for c in tree if ACTIVE in c.flags]
         if busy:
             return Result(False, conv.id, f"sub-agent {busy[0]} is being written right now; stop it first")

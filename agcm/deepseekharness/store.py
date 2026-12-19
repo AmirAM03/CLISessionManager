@@ -165,11 +165,11 @@ class Registry:
 
     @property
     def workspaces(self):
-        return self.doc["tables"]["workspaces"] if self.doc else {}
+        return self.doc["tables"]["workspaces"] if self.usable else {}     # a malformed list must not crash a scan
 
     @property
     def state(self):
-        return self.doc["global"] if self.doc else {}
+        return self.doc["global"] if self.usable else {}
 
     def owner(self, sid):
         return next((wid for wid, w in self.workspaces.items() if sid in w.get("sessionIds", [])), None)
@@ -190,9 +190,10 @@ class Registry:
             if key in self.state:
                 self.state[key] = [s for s in self.state[key] if s not in ids]
 
-    def attach(self, sid, cwd):
-        """List *sid* first in the workspace of *cwd*, creating that workspace like the app
-        does (path = the folder's real path, title = its name). Returns the workspace path."""
+    def attach(self, sid, cwd, after=None):
+        """List *sid* in the workspace of *cwd* (right after *after* when it is still listed there,
+        else first), creating that workspace like the app does (path = the folder's real path,
+        title = its name). Returns the workspace path."""
         path = os.path.realpath(cwd)
         wid = next((k for k, w in self.workspaces.items() if os.path.normcase(w["path"]) == os.path.normcase(path)),
                    None)
@@ -204,7 +205,8 @@ class Registry:
             self.state["workspaceIds"].append(wid)
         w = self.workspaces[wid]
         if sid not in w["sessionIds"]:
-            w["sessionIds"].insert(0, sid)
+            ids = w["sessionIds"]
+            ids.insert(ids.index(after) + 1 if after in ids else 0, sid)
             w["updatedAt"] = iso_now()
         return w["path"]
 
