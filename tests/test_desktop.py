@@ -32,14 +32,14 @@ MS = 1792000000000
 
 class DesktopSandbox(unittest.TestCase):
     def setUp(self):
-        self.tmp = t = tempfile.mkdtemp(prefix="agcm_desktop_test_")
-        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "TEMP", "AGCM_STATE_DIR", "USERPROFILE",
+        self.tmp = t = tempfile.mkdtemp(prefix="clisessionmanager_desktop_test_")
+        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "TEMP", "CLISESSIONMANAGER_STATE_DIR", "USERPROFILE",
                                                    "APPDATA", "LOCALAPPDATA")}
         home = os.path.join(t, "home")
         os.environ.update(USERPROFILE=home, APPDATA=os.path.join(home, "AppData", "Roaming"),
                           LOCALAPPDATA=os.path.join(home, "AppData", "Local"), CLAUDE_CONFIG_DIR=os.path.join(t, "cc"),
-                          TEMP=os.path.join(t, "temp"), AGCM_STATE_DIR=os.path.join(t, "state"))
-        from agcm.claudecode import store as cc
+                          TEMP=os.path.join(t, "temp"), CLISESSIONMANAGER_STATE_DIR=os.path.join(t, "state"))
+        from clisessionmanager.claudecode import store as cc
         self.cc_root = os.environ["CLAUDE_CONFIG_DIR"]
         self.root = os.path.join(os.environ["APPDATA"], "Claude")
         self.code_dir = os.path.join(self.root, "claude-code-sessions", ACCOUNT, ORG)
@@ -97,7 +97,7 @@ class DesktopSandbox(unittest.TestCase):
         self._file(os.path.join(self.cw_dir, "deadbeef", "outputs", "lost.txt"), "lost work")
         self._file(os.path.join(self.cw_dir, "scheduled-tasks.json"), '{"scheduledTasks": []}')
 
-        from agcm.claudedesktop.provider import ClaudeDesktopProvider
+        from clisessionmanager.claudedesktop.provider import ClaudeDesktopProvider
         self.p = ClaudeDesktopProvider()
 
     def tearDown(self):
@@ -152,7 +152,7 @@ class DesktopSandbox(unittest.TestCase):
         self.assertTrue({"revive", "delete", "backup"} <= acts, acts)
 
         # the Claude Code tool sees the same transcript, labelled with its origin
-        from agcm.claudecode.provider import ClaudeCodeProvider
+        from clisessionmanager.claudecode.provider import ClaudeCodeProvider
         cp = ClaudeCodeProvider()
         cm = cp.open(self.backups)
         self.assertEqual(dict(cp.details(cm, cm.find(self.cli_ok)))["started from"], "Claude Desktop, Code tab")
@@ -262,7 +262,7 @@ class DesktopSandbox(unittest.TestCase):
         self.assertNotIn(self.c_lost, self.sessions())
 
     def test_web_interface(self):
-        from agcm.web.service import Service
+        from clisessionmanager.web.service import Service
         svc = Service(self.backups)
         t = next(x for x in svc.overview()["tools"] if x["key"] == "desktop")
         self.assertTrue(t["detected"])

@@ -1,9 +1,9 @@
 """
 Runs the OpenCode support against the real OpenCode, in a throwaway home with a made-up session: no
-real session, no credentials, no model call. It shows that agcm's own delete leaves exactly what
+real session, no credentials, no model call. It shows that CLISessionManager's own delete leaves exactly what
 OpenCode's delete leaves, and that OpenCode reads a restored session as it was.
 
-    AGCM_LIVE_OPENCODE=1 python -m unittest tests.test_opencode_live -v
+    CLISESSIONMANAGER_LIVE_OPENCODE=1 python -m unittest tests.test_opencode_live -v
 """
 
 import json
@@ -18,15 +18,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agcm.opencode import ops, store as st  # noqa: E402
+from clisessionmanager.opencode import ops, store as st  # noqa: E402
 
 EXE = shutil.which("opencode") or os.path.expanduser("~/.opencode/bin/opencode")
 
 
-@unittest.skipUnless(os.environ.get("AGCM_LIVE_OPENCODE") and os.path.exists(EXE), "set AGCM_LIVE_OPENCODE=1")
+@unittest.skipUnless(os.environ.get("CLISESSIONMANAGER_LIVE_OPENCODE") and os.path.exists(EXE), "set CLISESSIONMANAGER_LIVE_OPENCODE=1")
 class LiveOpenCode(unittest.TestCase):
     def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="agcm_oc_live_"))
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="clisessionmanager_oc_live_"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.proc = None
         dirs = {k: os.path.join(self.tmp, k.split("_")[1].lower()) for k in (
@@ -92,7 +92,7 @@ class LiveOpenCode(unittest.TestCase):
                      json.dumps(data))
         self.sql("UPDATE event_sequence SET seq=60 WHERE aggregate_id=?", parent)
 
-        # the same delete, once by agcm and once by OpenCode, from the same starting point
+        # the same delete, once by CLISessionManager and once by OpenCode, from the same starting point
         m = self.mgr()
         self.assertEqual((m.mode, m.find(child).status, m.find(parent).prompts[0]["text"]),
                          ("offline", "sub-agent", "made-up prompt"))
@@ -103,7 +103,7 @@ class LiveOpenCode(unittest.TestCase):
         src.close(), dst.close()
         r = m.delete(m.find(parent))
         self.assertTrue(r.ok, r)
-        by_agcm = self.rows()
+        by_clisessionmanager = self.rows()
         for suffix in ("-wal", "-shm"):
             if os.path.exists(self.store.db + suffix):
                 os.remove(self.store.db + suffix)
@@ -117,9 +117,9 @@ class LiveOpenCode(unittest.TestCase):
         r = m.delete(m.find(parent))
         self.assertTrue(r.ok, r)
         by_opencode = self.rows()
-        for table in by_agcm:
+        for table in by_clisessionmanager:
             if table not in ("kv", "space", "migration"):
-                self.assertEqual(by_agcm[table], by_opencode[table], table)
+                self.assertEqual(by_clisessionmanager[table], by_opencode[table], table)
         self.assertEqual({c.id for c in m.scan()}, {other})
 
         # restored while OpenCode runs: it serves the same conversation, idle

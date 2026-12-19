@@ -19,6 +19,7 @@ dist/
 *.agcm
 *.agcm.part
 AGCM_Backups/
+CLISessionManager_Backups/
 *.vscdb
 *.vscdb.backup
 *.db
@@ -35,7 +36,6 @@ google_accounts.json
 
 # Local test and temp directories
 test_out/
-old .gemini path/
 temporarilly developed tools for temp reasons/
 _test_status.py
 analyze_pb.py

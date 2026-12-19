@@ -1,15 +1,15 @@
 """
-Integration test against the real agy executable (opt-in: set AGCM_LIVE_AGY=1).
+Integration test against the real agy executable (opt-in: set CLISESSIONMANAGER_LIVE_AGY=1).
 
 A sandbox USERPROFILE holds copies of two real agy conversations. agy is then started
 for real with `agy models` — which boots its language server (and its startup index
 reconciliation) without opening a conversation or generating anything — to prove that
-agy itself accepts what agcm does:
+agy itself accepts what CLISessionManager does:
 
   unindexed -> revive (agy re-indexes it) -> backup -> delete -> agy restart does not
   bring it back -> restore -> listed again -> ghost purge survives an agy restart
 
-    set AGCM_LIVE_AGY=1 && python -m unittest tests.test_agy_live -v
+    set CLISESSIONMANAGER_LIVE_AGY=1 && python -m unittest tests.test_agy_live -v
 """
 
 import os
@@ -26,10 +26,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_agy import REAL_DATA, REAL_ENV, real_samples  # noqa: E402
 
 
-@unittest.skipUnless(os.environ.get("AGCM_LIVE_AGY") == "1", "set AGCM_LIVE_AGY=1 to run against the real agy")
+@unittest.skipUnless(os.environ.get("CLISESSIONMANAGER_LIVE_AGY") == "1", "set CLISESSIONMANAGER_LIVE_AGY=1 to run against the real agy")
 class AgyLive(unittest.TestCase):
     def setUp(self):
-        from agcm.antigravity import convdb, live, ops, profiles
+        from clisessionmanager.antigravity import convdb, live, ops, profiles
         self.agy = ops.find_agy()
         if not self.agy:
             self.skipTest("agy is not installed")
@@ -37,10 +37,10 @@ class AgyLive(unittest.TestCase):
         if not samples:
             self.skipTest("need two real agy conversations with steps")
         self.cid, self.other = samples
-        self.tmp = tempfile.mkdtemp(prefix="agcm_agy_live_")
+        self.tmp = tempfile.mkdtemp(prefix="clisessionmanager_agy_live_")
         home = os.path.join(self.tmp, "home")
         # only the home folder moves: agy keeps its sign-in under the real APPDATA/LOCALAPPDATA
-        os.environ.update(USERPROFILE=home, HOME=home, AGCM_STATE_DIR=os.path.join(self.tmp, "agcm_state"))
+        os.environ.update(USERPROFILE=home, HOME=home, CLISESSIONMANAGER_STATE_DIR=os.path.join(self.tmp, "clisessionmanager_state"))
         # no agy process uses this sandbox home; the user's own agy sessions are irrelevant here
         self._orig_snapshot = live.snapshot_processes
         live.snapshot_processes = lambda: live.ProcessSnapshot([], [])
@@ -55,13 +55,13 @@ class AgyLive(unittest.TestCase):
         self.start_agy()          # agy builds its index from the two files
 
     def tearDown(self):
-        from agcm.antigravity import live
+        from clisessionmanager.antigravity import live
         live.snapshot_processes = self._orig_snapshot
         for k, v in REAL_ENV.items():
             if v is not None:
                 os.environ[k] = v
         os.environ.pop("HOME", None)
-        os.environ.pop("AGCM_STATE_DIR", None)
+        os.environ.pop("CLISESSIONMANAGER_STATE_DIR", None)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def start_agy(self):
@@ -70,14 +70,14 @@ class AgyLive(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def mgr(self):
-        from agcm.antigravity.ops import Manager
+        from clisessionmanager.antigravity.ops import Manager
         return Manager(self.p, backup_root=os.path.join(self.tmp, "backups"))
 
     def conv(self, cid):
         return next((c for c in self.mgr().scan() if c.id == cid), None)
 
     def indexed(self, cid):
-        from agcm.antigravity import index
+        from clisessionmanager.antigravity import index
         idx = index.open_index(self.p)
         con = sqlite3.connect(self.p.summaries_db)
         try:
@@ -87,7 +87,7 @@ class AgyLive(unittest.TestCase):
         return cid in idx.entries, bool(in_db)
 
     def test_cycle_accepted_by_agy(self):
-        from agcm.antigravity import inventory as inv, index
+        from clisessionmanager.antigravity import inventory as inv, index
         self.assertEqual(self.indexed(self.cid), (True, True), "agy did not index the sandbox")
         title = self.conv(self.cid).title
 

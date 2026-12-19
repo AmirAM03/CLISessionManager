@@ -1,4 +1,4 @@
-# AntiGravity Chat Manager (`agcm`)
+# CLISessionManager
 
 A local web app that finds, inspects, backs up, restores, revives and deletes the agent
 sessions of your agentic tools — including the ones the tools themselves lost, hide or left
@@ -18,7 +18,7 @@ Supported today:
 | DeepSeek Harness (desktop app, `dsh` CLI) | `dsh` | `~\.dsh` (or `%DSH_HOME%`) |
 | OpenCode 2.x | `opencode` | `~/.local/share/opencode` + `~/.local/state/opencode` (or `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$OPENCODE_DB`) |
 
-Start `agcm.exe` (or `python -m agcm`). It serves the interface on `127.0.0.1` and opens it
+Start `clisessionmanager.exe` (or `python -m clisessionmanager`). It serves the interface on `127.0.0.1` and opens it
 in your browser; starting it again just reopens the running one. Close its window, press
 Ctrl+C, or use the ⏻ button to stop it. Options: `--port N`, `--no-browser`,
 `--backup-root DIR`.
@@ -53,7 +53,7 @@ one at a time.
 | `deleted` | transcript gone (Claude Code's automatic clean-up, or by hand); typed prompts remain in `history.jsonl` | restore a backup, or read the prompts |
 | `unsaved` | only slash commands were run; never saved | delete to forget |
 | `orphan` | only leftover per-session files | back up or delete |
-| flag `● active` | open in a running Claude Code process | agcm will not modify it |
+| flag `● active` | open in a running Claude Code process | CLISessionManager will not modify it |
 | flag `⏳ expiring` | Claude Code will delete it within a week (`cleanupPeriodDays`) | back it up, or keep transcripts longer |
 | flag `⚠ damaged lines` | unreadable lines in the transcript (crash while writing) | back it up |
 
@@ -68,7 +68,7 @@ one at a time.
 | `lost` | listed, but its transcript or task folder is gone | restore a backup, or delete it |
 | `unreadable` | damaged record; Desktop skips it | back it up, then delete it |
 | `orphan` | Cowork task folder without a record | back up or delete |
-| flag `● active` | Claude Desktop, or the session's Claude Code process, is running | agcm only reads and backs up |
+| flag `● active` | Claude Desktop, or the session's Claude Code process, is running | CLISessionManager only reads and backs up |
 
 **Antigravity CLI (`agy`)**
 
@@ -81,7 +81,7 @@ one at a time.
 | `ghost` | in agy's index, data gone | restore a backup, or purge the entry |
 | `orphan` | only leftover brain / annotation files | back up or delete |
 | `unsaved` | session started but never saved; only its typed prompts remain | read them in the details, delete to forget (shown with the "All" filter) |
-| flag `● active` | open in a running agy process right now | agcm will not modify it |
+| flag `● active` | open in a running agy process right now | CLISessionManager will not modify it |
 
 **Antigravity IDE / legacy app**: `visible`, `hidden` (on disk, missing from the sidebar →
 Revive), `ghost`, `orphan`.
@@ -96,11 +96,11 @@ Revive), `ghost`, `orphan`.
 | `sub-agent` | a sub-agent run, shown inside its parent; backed up and deleted with the parent | – |
 | `missing` | the list names it, but its conversation is gone | restore a backup, or Clean up |
 | `unreadable` | a session folder whose log has no readable first line | back it up, then delete it |
-| flag `● active` | being written right now by the app or the `dsh` CLI | agcm will not modify it |
+| flag `● active` | being written right now by the app or the `dsh` CLI | CLISessionManager will not modify it |
 | flag `📌 pinned` | pinned in the app | – |
 
 **OpenCode** (mode `LIVE`: its background server makes the changes; `BLOCKED`: OpenCode runs without
-that server, so agcm only reads and backs up; `OFFLINE`: agcm changes the database itself)
+that server, so CLISessionManager only reads and backs up; `OFFLINE`: CLISessionManager changes the database itself)
 
 | state | meaning | what to do |
 |---|---|---|
@@ -109,7 +109,7 @@ that server, so agcm only reads and backs up; `OFFLINE`: agcm changes the databa
 | `stranded` | its folder no longer exists | Move it to where the project lives now |
 | `sub-agent` | a sub-agent run, shown inside its parent; backed up and deleted with the parent | – |
 | `orphan` | a sub-agent run whose parent is gone; OpenCode never lists it | back it up or delete it |
-| flag `● active` | its agent is working right now | agcm will not modify it |
+| flag `● active` | its agent is working right now | CLISessionManager will not modify it |
 | flag `⏸ suspended` | interrupted in its work; OpenCode resumes it by itself at its next start | – |
 | flag `📌 pinned` | pinned in OpenCode | – |
 
@@ -123,7 +123,7 @@ deferred clean-ups, and differences between agy's two index copies.
 Observed with Claude Code 2.1.x on Windows and read from its code (2.1.311). The same storage
 serves every surface that runs Claude Code: the terminal, the VS Code extension, the Desktop
 app's Code tab, `claude -p` and the Agent SDK. Each record names its surface in `entrypoint`
-(`cli`, `claude-vscode`, `claude-desktop`, `sdk-cli`, `sdk-ts`, `sdk-py`...); agcm shows it
+(`cli`, `claude-vscode`, `claude-desktop`, `sdk-cli`, `sdk-ts`, `sdk-py`...); CLISessionManager shows it
 as "started from".
 
 * `projects\<enc>\<id>.jsonl` is the transcript: one JSON record per line, appended while the
@@ -135,7 +135,7 @@ as "started from".
 * When Claude Code moves a running session to another folder itself, it re-files the
   transcript and appends `{"type":"relocated","relocatedCwd":...}`; the last such record is
   the session's folder from then on. A job transcript it sets aside is renamed
-  `<id>.orphaned-<ms>-<hex>.jsonl`; agcm counts it with the session.
+  `<id>.orphaned-<ms>-<hex>.jsonl`; CLISessionManager counts it with the session.
 * `projects\<enc>\<id>\` holds sub-agent transcripts, large tool results and workflows;
   `projects\<enc>\memory\` is the project's memory (per project, not per session).
 * Per session elsewhere: `file-history\<id>\` (the snapshots behind `/rewind`),
@@ -151,7 +151,7 @@ as "started from".
   user `settings.json`) when it starts. This is the main way sessions get lost; the typed
   prompts survive in `history.jsonl`.
 
-What agcm does for Claude Code:
+What CLISessionManager does for Claude Code:
 
 * **Move** re-files the transcript, session folder and set-aside copies under the new
   project folder and rewrites the `cwd` and `relocatedCwd` recorded in it (and in its
@@ -190,12 +190,12 @@ Store app keeps the same tree under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache
   `vm_bundles\` is never touched.
 * There is no index: Desktop reads every record once when it starts, keeps them in memory and
   saves them from memory without watching the folders. Changes made while it runs are lost,
-  so agcm only reads and backs up then.
+  so CLISessionManager only reads and backs up then.
 * Archive keeps the conversation (Cowork also drops the task's uploads). Desktop removes old
   sessions only when storage clean-up is turned on in its settings, or by an organization's
   retention policy.
 
-What agcm does for Claude Desktop:
+What CLISessionManager does for Claude Desktop:
 
 * **Back up** writes one archive per session: the record, the task folder or the Claude Code
   files of every `cliSessionId`, unsent input and the session's lines of `history.jsonl`.
@@ -224,17 +224,17 @@ Read from the code of DeepSeek Harness 0.2.1 (the `@deepseek-ai/dsh-*` packages 
   strict: the whole list fails to load when the file is not plain JSON, and a UTF-8
   byte-order mark (what Windows PowerShell 5.1 writes) is enough. It also fails when an
   invariant breaks: a session in two projects, a path claimed twice, or the order and the
-  table disagreeing. The app keeps the list in memory and saves it from there, so agcm changes
+  table disagreeing. The app keeps the list in memory and saves it from there, so CLISessionManager changes
   it only while the app is closed.
 * **Per-session cache**: `storages\session_projcache\sessions\<id>.json` holds the title, the
   first prompt, the turn outline and stats. It is rebuilt from the log when it is missing.
 * **Shared files**: attachments are content-addressed in `attachments\v1\` and shared by every
-  session; agcm never touches them.
+  session; CLISessionManager never touches them.
 * **Open sessions**: a session being written holds the named semaphore
-  `Local\dsh-session-lock-<sha256 of its session.lock path>`, so agcm can tell which sessions
+  `Local\dsh-session-lock-<sha256 of its session.lock path>`, so CLISessionManager can tell which sessions
   are open in the app or the CLI. The app itself has archive but no delete.
 
-What agcm does for DeepSeek Harness:
+What CLISessionManager does for DeepSeek Harness:
 
 * **Back up** writes one archive per session: its log, its cache and every sub-agent session
   below it, plus where the list showed it (project, archived, pinned). **Restore** puts the
@@ -249,7 +249,7 @@ What agcm does for DeepSeek Harness:
     every key.
   * An unparseable list is set aside, so the app rebuilds it from the sessions.
   * Ids whose sessions are gone are dropped.
-* agcm writes the list only after checking the app's invariants.
+* CLISessionManager writes the list only after checking the app's invariants.
 
 ## How OpenCode stores sessions
 
@@ -264,10 +264,10 @@ Read from the code of OpenCode 2.6.4 and checked against the running program
   conversation only names them. OpenCode leaves the shell files behind when it deletes a session.
 * **The background server** owns the sessions while it runs (`service.json`: address and password).
   When it starts, it resumes suspended sessions, queued wake-ups and unfinished jobs by itself, so
-  agcm never starts it.
-* OpenCode 1.x used another table. agcm does not read it; start OpenCode 2.x once to convert it.
+  CLISessionManager never starts it.
+* OpenCode 1.x used another table. CLISessionManager does not read it; start OpenCode 2.x once to convert it.
 
-What agcm does for OpenCode:
+What CLISessionManager does for OpenCode:
 
 * **Back up** writes one archive per session: a small database with all rows of the session and its
   sub-agents, plus the command outputs they name. It is safe while OpenCode works.
@@ -314,9 +314,9 @@ that index is where sessions get lost.
   the only trace of sessions that were never saved), `cache\last_conversations.json`
   (workspace → last session, used by `agy -c`), `cache\conversation_metadata.json`
   (`is_internal` marks sub-agent runs), `presence\<id>.lock` (held with `LockFileEx` while a
-  session is open — this is how agcm detects `active` sessions).
+  session is open — this is how CLISessionManager detects `active` sessions).
 * Sub-agent conversations start with a "message from parent agent" step (step type 101,
-  field 114) carrying the parent conversation id; agcm titles them after their parent.
+  field 114) carrying the parent conversation id; CLISessionManager titles them after their parent.
 
 ### Antigravity IDE
 
@@ -325,7 +325,7 @@ that index is where sessions get lost.
   `CascadeTrajectorySummary`). The IDE keeps it in memory and writes it back, so it is only
   edited while the IDE is closed. The IDE does **not** re-index on start: a lost row stays
   lost (`hidden`) until revived.
-* While the IDE runs, agcm uses its language server like the IDE UI does
+* While the IDE runs, CLISessionManager uses its language server like the IDE UI does
   (`LoadTrajectory`, `DeleteCascadeTrajectory`, `SubscribeToUnifiedStateSyncTopic`).
 * Extra traces cleaned on delete: artifact-review rows, notification flags, the
   workspace → conversation map, and in every workspace's `state.vscdb` the recent-files
@@ -340,11 +340,11 @@ that index is where sessions get lost.
 
 ## How the operations behave
 
-agcm picks a mode per tool and shows it on every tool card and page:
+CLISessionManager picks a mode per tool and shows it on every tool card and page:
 
 * **LIVE** (IDE running, reachable): sidebar changes go through the IDE's language server.
 * **OFFLINE** (tool closed): files, index and traces are edited directly, in transactions.
-  The index file is copied to `AGCM_Backups\_state\<tool>\` while it is rewritten and the copy
+  The index file is copied to `CLISessionManager_Backups\_state\<tool>\` while it is rewritten and the copy
   is removed once the write succeeded (it would still hold the removed entries); only a failed
   write leaves one behind. Summary databases are compacted after a removal, so deleted rows do
   not linger in free pages. Deleting a conversation also drops it from agy's list when agy
@@ -356,7 +356,7 @@ agcm picks a mode per tool and shows it on every tool card and page:
 * **BLOCKED** (IDE/legacy running but unreachable): list changes are refused, because the app
   would silently overwrite them.
 
-**Backup** writes one `.agcm` zip per session to `%USERPROFILE%\AGCM_Backups\<tool>\`: the
+**Backup** writes one `.agcm` zip per session to `%USERPROFILE%\CLISessionManager_Backups\<tool>\`: the
 `.db` via SQLite's online backup API (consistent even while being written), brain,
 recordings (can be skipped), annotations, the exact index row and IDE extras.
 Every file is SHA-256 hashed while written; archives are written as `.part` and renamed;
@@ -364,7 +364,7 @@ unchanged sessions are skipped; archives are written in parallel; Verify re-chec
 
 **Restore** stages on the same drive, verifies checksums and SQLite integrity, moves files
 into place (never overwriting unless "replace existing" is ticked, which keeps the replaced copy in
-`AGCM_Backups\_replaced\`), then lists the session the tool's own way. An archive goes back
+`CLISessionManager_Backups\_replaced\`), then lists the session the tool's own way. An archive goes back
 into the tool it came from unless another one is chosen; IDE and agy share the conversation
 format. Import brings a session in from a stray data folder found by Discover, through a
 temporary verified archive, without modifying the source.
@@ -376,7 +376,7 @@ for residue and reports anything left.
 **Discover** walks the home folder and every other fixed drive ("Also walk the whole system drive" adds the
 system drive) for Antigravity-style data folders — installed tools' own and stray copies — and
 for `.agcm` / pre-2.0 `*_global_backup.zip` archives. The result is saved to
-`%LOCALAPPDATA%\agcm\discovery.json` and shown again on later visits. Sessions that exist only
+`%LOCALAPPDATA%\clisessionmanager\discovery.json` and shown again on later visits. Sessions that exist only
 there are listed per location with a button that brings them back.
 
 Reading never leaves files behind: databases without a live WAL are opened immutable, so no
@@ -386,31 +386,31 @@ Reading never leaves files behind: databases without a live WAL are opened immut
 
 ## Adding a tool
 
-Implement `agcm.base.Provider` (states, flags, capabilities, `open()`, `doctor()`, `search()`,
+Implement `clisessionmanager.base.Provider` (states, flags, capabilities, `open()`, `doctor()`, `search()`,
 `details()`, `session_ops()`; findings carry `Action`s that become buttons) and register it
-in `agcm/registry.py`. The web interface renders whatever the provider declares:
+in `clisessionmanager/registry.py`. The web interface renders whatever the provider declares:
 `session_ops()` decides which buttons a session gets, a details row labelled `open with`
-becomes a copy button. `agcm/claudecode/` is the smallest complete example.
+becomes a copy button. `clisessionmanager/claudecode/` is the smallest complete example.
 
 ## Running from source
 
 ```
 pip install -r requirements.txt     # PyInstaller for build.bat, zstandard to read DeepSeek Harness logs
-python -m agcm                       # starts the web interface
-pip install .                        # or install it: then just run `agcm`
+python -m clisessionmanager                       # starts the web interface
+pip install .                        # or install it: then just run `clisessionmanager`
 python -m unittest discover -s tests -v
-set AGCM_LIVE_AGY=1 && python -m unittest tests.test_agy_live -v   # against the real agy
-AGCM_LIVE_OPENCODE=1 python -m unittest tests.test_opencode_live -v   # against the real OpenCode, in a throwaway home
+set CLISESSIONMANAGER_LIVE_AGY=1 && python -m unittest tests.test_agy_live -v   # against the real agy
+CLISESSIONMANAGER_LIVE_OPENCODE=1 python -m unittest tests.test_opencode_live -v   # against the real OpenCode, in a throwaway home
 ```
 
 The tests run on copies of real conversations inside throwaway home folders; your data is not
 touched; the web test drives the real HTTP server against such a sandbox. The live test starts the real `agy` (only `agy models`: no conversation, no
-generation) against such a sandbox. `build.bat` builds `dist\agcm.exe` with PyInstaller (the Python standard library, plus
+generation) against such a sandbox. `build.bat` builds `dist\clisessionmanager.exe` with PyInstaller (the Python standard library, plus
 `zstandard` when installed; the page uses no external resources).
 
 ## Limits
 
-* Built for Windows. Linux is tested for OpenCode and Claude Code; there, agcm tells a running agy or
+* Built for Windows. Linux is tested for OpenCode and Claude Code; there, CLISessionManager tells a running agy or
   DeepSeek Harness by its process name and open lock files. macOS is untested.
 * The interface listens on 127.0.0.1 only and every API call needs the token embedded in the
   page, so other web sites and other machines cannot use it.

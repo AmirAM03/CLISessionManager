@@ -26,7 +26,7 @@ REAL_STATE = os.path.join(REAL_APPDATA or "", "Antigravity IDE", "User", "global
 
 def pick_sample():
     """Smallest conversation that has a .db, a brain folder and a sidebar row."""
-    from agcm.antigravity import index, profiles
+    from clisessionmanager.antigravity import index, profiles
     idx = index.open_index(profiles.IDE)
     best = None
     for cid in idx.ids():
@@ -45,13 +45,13 @@ class SandboxRoundTrip(unittest.TestCase):
         cls.cid = pick_sample()
         if not cls.cid:
             raise unittest.SkipTest("no suitable sample conversation")
-        cls.tmp = tempfile.mkdtemp(prefix="agcm_test_")
+        cls.tmp = tempfile.mkdtemp(prefix="clisessionmanager_test_")
         home = os.path.join(cls.tmp, "home")
         appdata = os.path.join(home, "AppData", "Roaming")
         os.environ["USERPROFILE"], os.environ["APPDATA"] = home, appdata
         os.environ["LOCALAPPDATA"] = os.path.join(home, "AppData", "Local")
 
-        from agcm.antigravity import convdb, live, profiles
+        from clisessionmanager.antigravity import convdb, live, profiles
         live.snapshot_processes = lambda: live.ProcessSnapshot([], [])   # IDE "closed"
         cls.p = profiles.IDE
         os.makedirs(os.path.join(cls.p.data_dir, "conversations"))
@@ -110,14 +110,14 @@ class SandboxRoundTrip(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def mgr(self):
-        from agcm.antigravity.ops import Manager
+        from clisessionmanager.antigravity.ops import Manager
         return Manager(self.p, backup_root=os.path.join(self.tmp, "backups"))
 
     def conv(self, m):
         return next(c for c in m.scan() if c.id == self.cid)
 
     def row(self):
-        from agcm.antigravity import index
+        from clisessionmanager.antigravity import index
         return index.open_index(self.p).summary_row(self.cid)
 
     def notif_count(self):
@@ -143,20 +143,20 @@ class SandboxRoundTrip(unittest.TestCase):
         self.assertEqual(leaf["sticky"], 1)
 
     def check_twin_cleaned(self):
-        from agcm.antigravity import crumbs
+        from clisessionmanager.antigravity import crumbs
         con = sqlite3.connect(f"file:{self.p.state_db}.backup?mode=ro", uri=True)
         try:
             self.assertNotIn(self.cid, crumbs.global_refs(con))
             n = con.execute("SELECT COUNT(*) FROM ItemTable WHERE key LIKE ?", (f"%{self.cid}%",)).fetchone()[0]
             self.assertEqual(n, 0)
-            from agcm.antigravity import models, wire
+            from clisessionmanager.antigravity import models, wire
             v = con.execute("SELECT value FROM ItemTable WHERE key=?", (crumbs.KEY_SUMMARIES,)).fetchone()[0]
             self.assertNotIn(self.cid, models.parse_topic(wire.b64d(v)))
         finally:
             con.close()
 
     def test_full_cycle(self):
-        from agcm.antigravity import archive, inventory
+        from clisessionmanager.antigravity import archive, inventory
         m = self.mgr()
         self.assertEqual(m.mode, "offline")
         c = self.conv(m)
@@ -197,7 +197,7 @@ class SandboxRoundTrip(unittest.TestCase):
         self.assertEqual(self.row(), original_row)
         c = self.conv(self.mgr())
         self.assertEqual(c.status, inventory.VISIBLE)
-        from agcm.antigravity import convdb
+        from clisessionmanager.antigravity import convdb
         self.assertTrue(convdb.integrity_ok(os.path.join(self.p.conversations_dir, self.cid + ".db")))
 
         # restoring again without --force leaves files alone
@@ -206,7 +206,7 @@ class SandboxRoundTrip(unittest.TestCase):
         self.assertIn("already on disk", " ".join(r.details))
 
     def test_revive_hidden_rebuilds_summary(self):
-        from agcm.antigravity import index, inventory, models, wire
+        from clisessionmanager.antigravity import index, inventory, models, wire
         idx = index.open_index(self.p)
         original = idx.summaries.get(self.cid)
         if original is None:
@@ -226,7 +226,7 @@ class SandboxRoundTrip(unittest.TestCase):
 
     def test_orphan_delete_while_ide_runs_then_clean(self):
         import uuid
-        from agcm.antigravity import inventory
+        from clisessionmanager.antigravity import inventory
         oid = str(uuid.uuid4())
         os.makedirs(os.path.join(self.p.brain_dir, oid, "scratch"))
         with open(os.path.join(self.p.brain_dir, oid, "scratch", "x.js"), "w") as fh:
@@ -260,7 +260,7 @@ class SandboxRoundTrip(unittest.TestCase):
         self.assertEqual(m2.traces(oid), [])
 
     def test_live_ide_without_server_blocks_index_writes(self):
-        from agcm.antigravity import ops
+        from clisessionmanager.antigravity import ops
         m = self.mgr()
         m.running, m.session = True, None
         self.assertEqual(m.mode, "blocked")
@@ -273,18 +273,18 @@ class SandboxRoundTrip(unittest.TestCase):
 
 class WireFormat(unittest.TestCase):
     def test_topic_roundtrip(self):
-        from agcm.antigravity import models
+        from clisessionmanager.antigravity import models
         rows = {"a": models.TopicRow("a", "QUJD", None), "b": models.TopicRow("b", "", 7)}
         self.assertEqual(models.parse_topic(models.encode_topic(rows)), rows)
 
     def test_timestamp(self):
         from datetime import datetime, timezone
-        from agcm.antigravity import wire
+        from clisessionmanager.antigravity import wire
         dt = datetime(2026, 9, 24, 12, 0, 1, 500000, tzinfo=timezone.utc)
         self.assertEqual(wire.decode_timestamp(wire.encode_timestamp(dt)), dt)
 
     def test_resolve(self):
-        from agcm.antigravity import inventory
+        from clisessionmanager.antigravity import inventory
         cs = [inventory.Conversation(id="13df08e3-a2d3-41cb-81fe-937f5feecd55"),
               inventory.Conversation(id="14cd0630-8db9-483d-95d9-9fa5cecaa97a")]
         self.assertEqual(inventory.resolve(cs, "2").id, cs[1].id)

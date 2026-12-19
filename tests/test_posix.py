@@ -10,14 +10,14 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agcm.antigravity import agyfiles, live, profiles  # noqa: E402
-from agcm.deepseekharness import store as dsh  # noqa: E402
+from clisessionmanager.antigravity import agyfiles, live, profiles  # noqa: E402
+from clisessionmanager.deepseekharness import store as dsh  # noqa: E402
 
 
 @unittest.skipIf(os.name == "nt", "POSIX only")
 class Posix(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="agcm_posix_")
+        self.tmp = tempfile.mkdtemp(prefix="clisessionmanager_posix_")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def run_holding(self, name, path):
@@ -49,8 +49,8 @@ class Posix(unittest.TestCase):
 
     def test_state_dir(self):
         with mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/x"}):
-            os.environ.pop("AGCM_STATE_DIR", None)
-            self.assertEqual(profiles.state_dir(), "/x/agcm")
+            os.environ.pop("CLISESSIONMANAGER_STATE_DIR", None)
+            self.assertEqual(profiles.state_dir(), "/x/clisessionmanager")
 
 
 if __name__ == "__main__":

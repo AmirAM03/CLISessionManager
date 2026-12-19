@@ -29,7 +29,7 @@ REAL_DATA = os.path.join(REAL_ENV["USERPROFILE"] or os.path.expanduser("~"), ".g
 
 def real_samples(n=3):
     """The *n* smallest real agy conversations that have steps."""
-    from agcm.antigravity import convdb
+    from clisessionmanager.antigravity import convdb
     out = []
     conv_dir = os.path.join(REAL_DATA, "conversations")
     for name in os.listdir(conv_dir) if os.path.isdir(conv_dir) else []:
@@ -45,7 +45,7 @@ def real_samples(n=3):
 
 
 def fake_processes(running):
-    from agcm.antigravity import live
+    from clisessionmanager.antigravity import live
     ide = [{"pid": 4242, "name": "agy.exe"}] if running else []
     return lambda: live.ProcessSnapshot([], ide)
 
@@ -58,13 +58,13 @@ class AgySandbox(unittest.TestCase):
             self.skipTest("need three real agy conversations with steps")
         self.listed, self.internal, self.unindexed = samples
         self.ghost, self.unsaved = str(uuid.uuid4()), str(uuid.uuid4())
-        self.tmp = tempfile.mkdtemp(prefix="agcm_agy_test_")
+        self.tmp = tempfile.mkdtemp(prefix="clisessionmanager_agy_test_")
         home = os.path.join(self.tmp, "home")
         os.environ["USERPROFILE"] = home
         os.environ["APPDATA"] = os.path.join(home, "AppData", "Roaming")
         os.environ["LOCALAPPDATA"] = os.path.join(home, "AppData", "Local")
 
-        from agcm.antigravity import convdb, live, models, ops, profiles, wire
+        from clisessionmanager.antigravity import convdb, live, models, ops, profiles, wire
         self._orig_snapshot = live.snapshot_processes
         self._orig_find_agy = ops.find_agy
         live.snapshot_processes = fake_processes(False)
@@ -121,7 +121,7 @@ class AgySandbox(unittest.TestCase):
                                          self.listed: {"summary": {"ID": self.listed}}}}, fh)
 
     def tearDown(self):
-        from agcm.antigravity import live, ops
+        from clisessionmanager.antigravity import live, ops
         live.snapshot_processes = self._orig_snapshot
         ops.find_agy = self._orig_find_agy
         for k, v in REAL_ENV.items():
@@ -131,8 +131,8 @@ class AgySandbox(unittest.TestCase):
 
     # -- helpers ---------------------------------------------------------------
     def mgr(self, running=False):
-        from agcm.antigravity import live
-        from agcm.antigravity.ops import Manager
+        from clisessionmanager.antigravity import live
+        from clisessionmanager.antigravity.ops import Manager
         live.snapshot_processes = fake_processes(running)
         return Manager(self.p, backup_root=os.path.join(self.tmp, "backups"))
 
@@ -140,7 +140,7 @@ class AgySandbox(unittest.TestCase):
         return {c.id: c for c in (m or self.mgr()).scan()}
 
     def pb_ids(self):
-        from agcm.antigravity import index
+        from clisessionmanager.antigravity import index
         return set(index.open_index(self.p).entries)
 
     def db_ids(self):
@@ -151,12 +151,12 @@ class AgySandbox(unittest.TestCase):
             con.close()
 
     def history_ids(self):
-        from agcm.antigravity import agyfiles
+        from clisessionmanager.antigravity import agyfiles
         return set(agyfiles.history(self.p))
 
     # -- tests -----------------------------------------------------------------
     def test_states(self):
-        from agcm.antigravity import inventory as inv
+        from clisessionmanager.antigravity import inventory as inv
         cs = self.convs()
         self.assertEqual(cs[self.listed].status, inv.VISIBLE)
         self.assertEqual(cs[self.internal].status, inv.INTERNAL)
@@ -175,7 +175,7 @@ class AgySandbox(unittest.TestCase):
 
     def test_active_session_is_untouchable(self):
         import msvcrt
-        from agcm.antigravity import inventory as inv
+        from clisessionmanager.antigravity import inventory as inv
         fd = os.open(os.path.join(self.p.presence_dir, self.listed + ".lock"), os.O_RDWR)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)          # what a running agy does
@@ -191,7 +191,7 @@ class AgySandbox(unittest.TestCase):
         self.assertNotIn(inv.ACTIVE, self.convs()[self.listed].flags)
 
     def test_backup_delete_restore_offline(self):
-        from agcm.antigravity import archive, inventory as inv
+        from clisessionmanager.antigravity import archive, inventory as inv
         m = self.mgr()
         c = self.convs(m)[self.listed]
         r = m.backup(c)
@@ -241,13 +241,13 @@ class AgySandbox(unittest.TestCase):
     def test_legacy_delete_cleans_agy_listing_and_leaves_no_copies(self):
         """agy lists conversations the legacy app stores: deleting one there drops it from agy
         too, compacts the summaries database and keeps no safety copy of the old index."""
-        from agcm.antigravity import index, models, ops, profiles, wire
+        from clisessionmanager.antigravity import index, models, ops, profiles, wire
         cid, leg = self.unindexed, profiles.LEGACY
         os.makedirs(leg.conversations_dir)
         os.replace(os.path.join(self.p.conversations_dir, cid + ".db"), os.path.join(leg.conversations_dir, cid + ".db"))
         os.makedirs(leg.brain_dir)
         os.replace(os.path.join(self.p.brain_dir, cid), os.path.join(leg.brain_dir, cid))
-        raw = models.build_summary(__import__("agcm.antigravity.convdb", fromlist=["x"]).read_meta(
+        raw = models.build_summary(__import__("clisessionmanager.antigravity.convdb", fromlist=["x"]).read_meta(
             os.path.join(leg.conversations_dir, cid + ".db")))
         with open(self.p.pb_index, "ab") as fh:
             fh.write(wire.field_len(1, wire.field_len(1, cid) + wire.field_len(2, raw)))
@@ -320,7 +320,7 @@ class AgySandbox(unittest.TestCase):
         import time
         import urllib.error
         import urllib.request
-        from agcm.web.server import Server
+        from clisessionmanager.web.server import Server
 
         srv = Server(port=0, backup_root=os.path.join(self.tmp, "backups"))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -330,7 +330,7 @@ class AgySandbox(unittest.TestCase):
         def call(path, body=None, token=srv.token, headers=None):
             req = urllib.request.Request(srv.url + path.lstrip("/"),
                                          data=None if body is None else json.dumps(body).encode(),
-                                         headers={"X-AGCM-Token": token, "Content-Type": "application/json",
+                                         headers={"X-CLISessionManager-Token": token, "Content-Type": "application/json",
                                                   **(headers or {})})
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:

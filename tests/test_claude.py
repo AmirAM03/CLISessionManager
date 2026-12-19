@@ -53,12 +53,12 @@ def write_jsonl(path, records, raw_tail=b""):
 
 class ClaudeSandbox(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="agcm_claude_test_")
+        self.tmp = tempfile.mkdtemp(prefix="clisessionmanager_claude_test_")
         t = self.tmp
         self.root = os.path.join(t, "config")
         self.temp = os.path.join(t, "temp")
         self.backups = os.path.join(t, "backups")
-        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "TEMP", "AGCM_STATE_DIR", "USERPROFILE",
+        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "TEMP", "CLISESSIONMANAGER_STATE_DIR", "USERPROFILE",
                                                    "APPDATA", "LOCALAPPDATA")}
         home = os.path.join(t, "home")                      # keeps the other tools away from real data
         os.environ["USERPROFILE"] = home
@@ -66,8 +66,8 @@ class ClaudeSandbox(unittest.TestCase):
         os.environ["LOCALAPPDATA"] = os.path.join(home, "AppData", "Local")
         os.environ["CLAUDE_CONFIG_DIR"] = self.root
         os.environ["TEMP"] = self.temp
-        os.environ["AGCM_STATE_DIR"] = os.path.join(t, "state")
-        from agcm.claudecode import store as st
+        os.environ["CLISESSIONMANAGER_STATE_DIR"] = os.path.join(t, "state")
+        from clisessionmanager.claudecode import store as st
         self.st = st
 
         self.proj = os.path.join(t, "proj")                 # existing project
@@ -134,7 +134,7 @@ class ClaudeSandbox(unittest.TestCase):
         self._file(os.path.join(self.root, "file-history", self.orphan, "x@v1"), "leftover")
         with open(os.path.join(self.root, "settings.json"), "w", encoding="utf-8") as fh:
             json.dump({"theme": "dark", "permissions": {"allow": ["Bash(ls)"]}}, fh)
-        from agcm.claudecode.provider import ClaudeCodeProvider
+        from clisessionmanager.claudecode.provider import ClaudeCodeProvider
         self.p = ClaudeCodeProvider()
 
     def tearDown(self):
@@ -365,7 +365,7 @@ class ClaudeSandbox(unittest.TestCase):
             data = json.load(fh)
         self.assertEqual(data, {"theme": "dark", "permissions": {"allow": ["Bash(ls)"]}, "cleanupPeriodDays": 365})
         self.assertNotIn("expiring", self.sessions()[self.stranded].flags)
-        from agcm.antigravity.ops import OpError
+        from clisessionmanager.antigravity.ops import OpError
         with self.assertRaises(OpError):
             m.set_retention(0)
 
@@ -377,7 +377,7 @@ class ClaudeSandbox(unittest.TestCase):
         m.delete(ok)
         self.assertNotIn(self.ok, self.sessions())
 
-        from agcm import discovery
+        from clisessionmanager import discovery
         doc = discovery.scan([self.tmp])
         locs = {os.path.normcase(l["path"]): l for l in doc["locations"] if l["kind"] == "data"}
         self.assertEqual(locs[os.path.normcase(copy_root)]["guess"], "claude")
@@ -390,7 +390,7 @@ class ClaudeSandbox(unittest.TestCase):
         self.assertEqual(self.sessions()[self.ok].title, "My OK session")
 
     def test_web_interface(self):
-        from agcm.web.server import Server
+        from clisessionmanager.web.server import Server
         srv = Server(port=0, backup_root=self.backups)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
@@ -399,7 +399,7 @@ class ClaudeSandbox(unittest.TestCase):
         def call(path, body=None):
             req = urllib.request.Request(srv.url + path.lstrip("/"),
                                          data=None if body is None else json.dumps(body).encode(),
-                                         headers={"X-AGCM-Token": srv.token, "Content-Type": "application/json"})
+                                         headers={"X-CLISessionManager-Token": srv.token, "Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     return r.status, json.load(r)

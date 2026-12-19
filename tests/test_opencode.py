@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agcm.opencode import ops, provider, store as st  # noqa: E402
+from clisessionmanager.opencode import ops, provider, store as st  # noqa: E402
 
 MS = 1793000000000
 SID = "REFERENCES session_v2(id) ON DELETE CASCADE"
@@ -75,7 +75,7 @@ class FakeServer:
 
 class OpenCodeSandbox(unittest.TestCase):
     def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="agcm_oc_test_"))
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="clisessionmanager_oc_test_"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.data, self.state, self.backups, self.proj = (
             os.path.join(self.tmp, n) for n in ("data", "state", "backups", "proj"))

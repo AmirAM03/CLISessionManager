@@ -24,7 +24,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agcm.deepseekharness import ops, provider, store as st  # noqa: E402
+from clisessionmanager.deepseekharness import ops, provider, store as st  # noqa: E402
 
 try:
     from compression.zstd import compress           # Python 3.14+
@@ -66,9 +66,9 @@ def reply(text, seq):
 @unittest.skipUnless(compress and st.FRAME, "needs a zstd decoder (zstandard package or Python 3.14)")
 class DshSandbox(unittest.TestCase):
     def setUp(self):
-        self.tmp = t = tempfile.mkdtemp(prefix="agcm_dsh_test_")
-        self.env = {k: os.environ.get(k) for k in ("DSH_HOME", "AGCM_STATE_DIR")}
-        os.environ.update(DSH_HOME=os.path.join(t, "dsh"), AGCM_STATE_DIR=os.path.join(t, "state"))
+        self.tmp = t = tempfile.mkdtemp(prefix="clisessionmanager_dsh_test_")
+        self.env = {k: os.environ.get(k) for k in ("DSH_HOME", "CLISESSIONMANAGER_STATE_DIR")}
+        os.environ.update(DSH_HOME=os.path.join(t, "dsh"), CLISESSIONMANAGER_STATE_DIR=os.path.join(t, "state"))
         self.home = os.environ["DSH_HOME"]
         self.proj = os.path.realpath(tempfile.mkdtemp(dir=t))
         self.other = os.path.realpath(tempfile.mkdtemp(dir=t))
@@ -157,7 +157,7 @@ class DshSandbox(unittest.TestCase):
         self._registry(self.doc, text)
         m = self.mgr()
         m.scan()
-        from agcm.deepseekharness.provider import DeepSeekHarnessProvider
+        from clisessionmanager.deepseekharness.provider import DeepSeekHarnessProvider
         p = DeepSeekHarnessProvider()
         self.assertEqual(p.mode(m).key, "broken")
         self.assertEqual(p.doctor(m, m.scan())[0].level, "error")
@@ -221,7 +221,7 @@ class DshSandbox(unittest.TestCase):
         self.assertEqual(ids[ids.index(self.ok) + 1], self.arch)
 
     def test_bulk_backup_delete_restore_preserves_visibility(self):
-        from agcm.web.service import Service
+        from clisessionmanager.web.service import Service
 
         svc = Service(self.backups)
         # A descendant can appear before its parent in the selection.
@@ -258,7 +258,7 @@ class DshSandbox(unittest.TestCase):
         self.assertEqual(reg.listed_ids() & set(ids), {self.ok, self.arch})
 
     def test_bulk_delete_reports_parent_failure_to_selected_descendant(self):
-        from agcm.web.service import Service
+        from clisessionmanager.web.service import Service
 
         svc = Service(self.backups)
         active_folder = self.sessions()[self.grandkid].folder
@@ -310,14 +310,14 @@ class DshSandbox(unittest.TestCase):
             reg.save()
 
     def test_web(self):
-        from agcm.web.service import Service
+        from clisessionmanager.web.service import Service
         svc = Service(self.backups)
         with mock.patch.object(st, "app_running", return_value=False):
             data = svc.sessions("dsh")
             d = svc.session("dsh", self.ok)
         self.assertEqual(len(data["sessions"]), 7)
         self.assertIn(("project", f"proj ({self.proj})"), [(r["label"], r["value"]) for r in d["rows"]])
-        from agcm.web.server import Handler
+        from clisessionmanager.web.server import Handler
         path = f"/api/tools/dsh/sessions/{self.ok}"
         self.assertTrue(any(m == "GET" and rx.fullmatch(path) for m, rx, _ in Handler.routes))
 
