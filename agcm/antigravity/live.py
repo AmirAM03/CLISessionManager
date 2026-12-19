@@ -17,6 +17,7 @@ token that the IDE passes on the language server's command line.
 """
 
 import json
+import os
 import re
 import struct
 import subprocess
@@ -24,7 +25,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-from . import models, wire
+from . import models, profiles, wire
 
 LS_SERVICE = "exa.language_server_pb.LanguageServerService"
 EXT_SERVICE = "exa.extension_server_pb.ExtensionServerService"
@@ -72,6 +73,15 @@ class ProcessSnapshot:
 
 
 def snapshot_processes():
+    if os.name != "nt":
+        # an error here must surface: "cannot tell" is not "not running"
+        snap = ProcessSnapshot()
+        for pid, name, args in profiles.processes():
+            if name.startswith("language_server"):
+                snap.language_servers.append({"pid": pid, "cmd": args})
+            elif name == "agy" or name.lower().startswith("antigravity"):
+                snap.ide_processes.append({"pid": pid, "name": name + ".exe"})
+        return snap
     try:
         out = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_SCRIPT]).stdout.strip()
         data = json.loads(out) if out else {}

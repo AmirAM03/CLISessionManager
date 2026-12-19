@@ -13,7 +13,7 @@ def main(argv=None):
     ap.add_argument("--version", action="version", version=f"agcm {__version__}")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to use (default {DEFAULT_PORT})")
     ap.add_argument("--no-browser", action="store_true", help="do not open a browser window")
-    ap.add_argument("--backup-root", help="where backups go (default: %%USERPROFILE%%\AGCM_Backups)")
+    ap.add_argument("--backup-root", help="where backups go (default: %%USERPROFILE%%\\AGCM_Backups)")
     args = ap.parse_args(argv)
     return run(port=args.port, open_browser=not args.no_browser, backup_root=args.backup_root)
 

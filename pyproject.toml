@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agcm"
-description = "Find, back up, restore, revive, move and delete the sessions of agentic coding tools (Claude Code, Claude Desktop, Antigravity, DeepSeek Harness) from a local web interface"
+description = "Find, back up, restore, revive, move and delete the sessions of agentic coding tools (Claude Code, Claude Desktop, Antigravity, DeepSeek Harness, OpenCode) from a local web interface"
 readme = "README.md"
 requires-python = ">=3.10"
 dynamic = ["version"]

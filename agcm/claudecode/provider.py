@@ -45,8 +45,8 @@ class ClaudeCodeProvider(base.Provider):
     aliases = ("claude-code", "claudecode", "cc")
     states = STATES
     flags = FLAGS
-    capabilities = frozenset({base.BACKUP, base.RESTORE, base.DELETE, base.CLEAN, base.MOVE, base.RETENTION,
-                              base.SEARCH})
+    capabilities = frozenset({base.BACKUP, base.RESTORE, base.DELETE, base.CLEAN, base.MOVE, base.MOVE_MEMORY,
+                              base.RETENTION, base.SEARCH})
     backup_skip = ("Skip /rewind checkpoints", "file snapshots in file-history; can be large")
     backup_note = "Each session becomes one verified .agcm archive (transcript, sub-agents, tool results, " \
                   "/rewind checkpoints, plan, typed prompts)."

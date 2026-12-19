@@ -16,6 +16,7 @@ language server as ``--app_data_dir``):
 """
 
 import os
+import subprocess
 from dataclasses import dataclass, field, fields
 
 
@@ -33,7 +34,48 @@ def localappdata():
 
 def state_dir():
     """agcm's own bookkeeping (pending clean-ups, discovery index)."""
-    return os.environ.get("AGCM_STATE_DIR") or os.path.join(localappdata(), "agcm")
+    if os.environ.get("AGCM_STATE_DIR"):
+        return os.environ["AGCM_STATE_DIR"]
+    if os.name == "nt":
+        return os.path.join(localappdata(), "agcm")
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(home(), ".local", "state"), "agcm")
+
+
+def _open_files(pid):
+    out = set()
+    for fd in os.listdir(f"/proc/{pid}/fd"):
+        try:
+            out.add(os.readlink(f"/proc/{pid}/fd/{fd}"))
+        except OSError:
+            continue                    # closed meanwhile; the others still count
+    return out
+
+
+def holders(path):
+    """Ids of the other processes that have the file *path* open (Linux and macOS)."""
+    me = str(os.getpid())
+    if not os.path.isdir("/proc/self/fd"):
+        out = subprocess.run(["lsof", "-t", "--", path], capture_output=True, text=True, timeout=20).stdout
+        return {int(p) for p in out.split() if p != me}
+    real, out = os.path.realpath(path), set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if pid != me and real in _open_files(pid):
+                out.add(int(pid))
+        except OSError:
+            continue                    # it ended, or belongs to another user
+    return out
+
+
+def processes():
+    """[(pid, executable name, command line)] of the running processes (Linux and macOS)."""
+    out = []
+    for line in subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True, errors="replace",
+                               timeout=20, check=True).stdout.splitlines():
+        pid, _, args = line.strip().partition(" ")
+        if args.split():
+            out.append((int(pid), os.path.basename(args.split()[0]), args))
+    return out
 
 
 @dataclass

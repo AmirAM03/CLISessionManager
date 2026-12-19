@@ -16,6 +16,7 @@ Supported today:
 | Antigravity IDE | `ide` | `~\.gemini\antigravity-ide` + `%APPDATA%\Antigravity IDE` |
 | Antigravity (legacy app) | `legacy` | `~\.gemini\antigravity` |
 | DeepSeek Harness (desktop app, `dsh` CLI) | `dsh` | `~\.dsh` (or `%DSH_HOME%`) |
+| OpenCode 2.x | `opencode` | `~/.local/share/opencode` + `~/.local/state/opencode` (or `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$OPENCODE_DB`) |
 
 Start `agcm.exe` (or `python -m agcm`). It serves the interface on `127.0.0.1` and opens it
 in your browser; starting it again just reopens the running one. Close its window, press
@@ -97,6 +98,20 @@ Revive), `ghost`, `orphan`.
 | `unreadable` | a session folder whose log has no readable first line | back it up, then delete it |
 | flag `● active` | being written right now by the app or the `dsh` CLI | agcm will not modify it |
 | flag `📌 pinned` | pinned in the app | – |
+
+**OpenCode** (mode `LIVE`: its background server makes the changes; `BLOCKED`: OpenCode runs without
+that server, so agcm only reads and backs up; `OFFLINE`: agcm changes the database itself)
+
+| state | meaning | what to do |
+|---|---|---|
+| `listed` | in OpenCode's session list in the session's folder | `cd <folder>; opencode --session <id>` |
+| `archived` | archived in OpenCode; its conversation is kept | Unarchive |
+| `stranded` | its folder no longer exists | Move it to where the project lives now |
+| `sub-agent` | a sub-agent run, shown inside its parent; backed up and deleted with the parent | – |
+| `orphan` | a sub-agent run whose parent is gone; OpenCode never lists it | back it up or delete it |
+| flag `● active` | its agent is working right now | agcm will not modify it |
+| flag `⏸ suspended` | interrupted in its work; OpenCode resumes it by itself at its next start | – |
+| flag `📌 pinned` | pinned in OpenCode | – |
 
 The health check also reports empty conversations, sessions that exist only in backups,
 deferred clean-ups, and differences between agy's two index copies.
@@ -236,6 +251,36 @@ What agcm does for DeepSeek Harness:
   * Ids whose sessions are gone are dropped.
 * agcm writes the list only after checking the app's invariants.
 
+## How OpenCode stores sessions
+
+Read from the code of OpenCode 2.6.4 and checked against the running program
+(`tests/test_opencode_live.py`).
+
+* **One database**: every session of every project is in `opencode.db` (SQLite, WAL). `session_v2` has
+  one row per session (folder, title, cost, parent, archived / busy / suspended times),
+  `session_message` and `session_part` the conversation, `event_sequence` a counter per session.
+  System-prompt texts (`instruction_blob`) and file contents (`blob`) are stored once and shared.
+* **Command outputs**: long outputs are in `shell/<project>/sh_*.out` and `tool-output/tool_*`; the
+  conversation only names them. OpenCode leaves the shell files behind when it deletes a session.
+* **The background server** owns the sessions while it runs (`service.json`: address and password).
+  When it starts, it resumes suspended sessions, queued wake-ups and unfinished jobs by itself, so
+  agcm never starts it.
+* OpenCode 1.x used another table. agcm does not read it; start OpenCode 2.x once to convert it.
+
+What agcm does for OpenCode:
+
+* **Back up** writes one archive per session: a small database with all rows of the session and its
+  sub-agents, plus the command outputs they name. It is safe while OpenCode works.
+* **Restore** adds those rows in one transaction, or changes nothing. A restored session never starts
+  working by itself: the suspended mark, wake-ups and unfinished jobs are dropped, and active
+  automations come back paused. An archive with any other table is refused. "Replace existing" first
+  keeps the current version in `_replaced`.
+* **Delete** removes the session, its sub-agents and the command outputs no other session names. Like
+  OpenCode's own delete, it leaves the automations the session set up; the result says how many are
+  still active.
+* **Move** needs the background server, because only OpenCode can tell which project a folder belongs to.
+* **Clean up** drops tabs and pins of deleted sessions, while OpenCode is closed.
+
 ## How the Antigravity products store sessions
 
 Reverse-engineered on Windows (IDE 1.107 / language server 2.5.5, agy 1.4.7). Protobuf
@@ -355,6 +400,7 @@ python -m agcm                       # starts the web interface
 pip install .                        # or install it: then just run `agcm`
 python -m unittest discover -s tests -v
 set AGCM_LIVE_AGY=1 && python -m unittest tests.test_agy_live -v   # against the real agy
+AGCM_LIVE_OPENCODE=1 python -m unittest tests.test_opencode_live -v   # against the real OpenCode, in a throwaway home
 ```
 
 The tests run on copies of real conversations inside throwaway home folders; your data is not
@@ -364,7 +410,8 @@ generation) against such a sandbox. `build.bat` builds `dist\agcm.exe` with PyIn
 
 ## Limits
 
-* Windows only.
+* Built for Windows. Linux is tested for OpenCode and Claude Code; there, agcm tells a running agy or
+  DeepSeek Harness by its process name and open lock files. macOS is untested.
 * The interface listens on 127.0.0.1 only and every API call needs the token embedded in the
   page, so other web sites and other machines cannot use it.
 * Absolute paths recorded *inside* a conversation's history are kept as they are.

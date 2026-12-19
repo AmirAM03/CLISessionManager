@@ -8,7 +8,7 @@ files, and its presence locks.
   cache/conversation_metadata.json  {"conversations": {id: {"is_internal": true, ...}}}
                                     is_internal marks sub-agent conversations that agy
                                     deliberately keeps out of /resume
-  presence/<id>.lock                created for every session; locked (LockFileEx) while an
+  presence/<id>.lock                created for every session; locked (LockFileEx / flock) while an
                                     agy process has that conversation open
 
 agy reads these while it runs, so they are only rewritten while no agy process exists.
@@ -16,6 +16,8 @@ agy reads these while it runs, so they are only rewritten while no agy process e
 
 import json
 import os
+
+from . import profiles
 
 LAST_CONVERSATIONS = os.path.join("cache", "last_conversations.json")
 CONV_METADATA = os.path.join("cache", "conversation_metadata.json")
@@ -116,8 +118,10 @@ def presence_ids(profile):
 
 def is_held(lock_path):
     """True while a running agy process holds this presence lock."""
-    if os.name != "nt" or not os.path.isfile(lock_path):
+    if not os.path.isfile(lock_path):
         return False
+    if os.name != "nt":
+        return bool(profiles.holders(lock_path))
     import msvcrt
     try:
         fd = os.open(lock_path, os.O_RDWR)

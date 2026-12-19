@@ -244,7 +244,8 @@ def run(port=DEFAULT_PORT, open_browser=True, backup_root=None):
         return 0
     srv = Server(port, backup_root)
     os.makedirs(profiles.state_dir(), exist_ok=True)
-    with open(instance_path(), "w", encoding="utf-8") as fh:
+    # the token lets a program use agcm, so only this user may read it
+    with open(os.open(instance_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         json.dump({"url": srv.url, "token": srv.token, "pid": os.getpid()}, fh)
     print(f"AntiGravity Chat Manager {__version__}")
     print(f"open {srv.url} in your browser — close this window or press Ctrl+C to quit")

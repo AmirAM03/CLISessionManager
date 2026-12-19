@@ -27,9 +27,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agcm.deepseekharness import ops, provider, store as st  # noqa: E402
 
 try:
-    import zstandard
+    from compression.zstd import compress           # Python 3.14+
 except ImportError:
-    zstandard = None
+    try:
+        from zstandard import compress
+    except ImportError:
+        compress = None
 
 MS = 1793000000000
 
@@ -39,7 +42,7 @@ def write_log(folder, events):
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "session.v4.jsonl.zstd"), "wb") as fh:
         for e in events:
-            fh.write(zstandard.ZstdCompressor().compress((json.dumps(e) + "\n").encode()))
+            fh.write(compress((json.dumps(e) + "\n").encode()))
 
 
 def header(sid, cwd, parent=None):
@@ -60,7 +63,7 @@ def reply(text, seq):
             "data": {"turn": 1, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}}
 
 
-@unittest.skipUnless(zstandard and st.FRAME, "needs a zstd decoder (zstandard package or Python 3.14)")
+@unittest.skipUnless(compress and st.FRAME, "needs a zstd decoder (zstandard package or Python 3.14)")
 class DshSandbox(unittest.TestCase):
     def setUp(self):
         self.tmp = t = tempfile.mkdtemp(prefix="agcm_dsh_test_")

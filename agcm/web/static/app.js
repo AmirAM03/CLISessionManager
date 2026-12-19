@@ -728,11 +728,11 @@ function moveDialog(t, sessions, to) {
   modal({
     title: `Move ${plural(sessions.length, "session")} to another project folder`, wide: true,
     body: h("div", {},
-      h("p", { class: "muted" }, `${t.name} only offers a session from the folder it was started in. Moving re-files the session under the new folder and rewrites the project path recorded in it, so it is offered there again.`),
+      h("p", { class: "muted" }, `${t.name} only offers a session from the folder it was started in. Moving files the session under the new folder, so it is offered there again.`),
       targetList(sessions),
       h("div", { class: "small muted", style: "margin-top:10px" }, "Move to"), target, browser,
-      h("div", { class: "opts" }, h("label", { class: "chk" }, mem, "Also move the project's memory"),
-        h("div", { class: "hint" }, "only when no other session is left in the old project and the new one has no memory yet"))),
+      t.capabilities.includes("move-memory") ? h("div", { class: "opts" }, h("label", { class: "chk" }, mem, "Also move the project's memory"),
+        h("div", { class: "hint" }, "only when no other session is left in the old project and the new one has no memory yet")) : null),
     actions: [{ label: "Cancel" }, {
       label: "Move", kind: "primary",
       run: () => {

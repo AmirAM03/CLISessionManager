@@ -31,6 +31,7 @@ CLEAN = "clean"
 PURGE_GHOSTS = "purge-ghosts"
 SEARCH = "search"
 MOVE = "move"              # re-home a session under another project folder
+MOVE_MEMORY = "move-memory"    # moving can take the project's memory along
 RETENTION = "retention"    # change how long the tool itself keeps sessions
 
 

@@ -26,7 +26,7 @@ from .antigravity import profiles
 
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 UUID_RE = re.compile(f"^{UUID}$")
-ARCHIVE_RE = re.compile(f"({UUID})(?:\\.agcm|_global_backup\\.zip)$")
+ARCHIVE_RE = re.compile(f"({UUID}|ses_[0-9A-Za-z]+)(?:\\.agcm|_global_backup\\.zip)$")
 
 SKIP_DIRS = {"node_modules", ".git", "$recycle.bin", "system volume information", "windows",
              "program files", "program files (x86)", "programdata", "__pycache__", ".venv", "venv",

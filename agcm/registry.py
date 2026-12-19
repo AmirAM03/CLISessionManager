@@ -4,8 +4,9 @@ from .antigravity.provider import PROVIDERS as _ANTIGRAVITY
 from .claudecode.provider import PROVIDERS as _CLAUDE
 from .claudedesktop.provider import PROVIDERS as _DESKTOP
 from .deepseekharness.provider import PROVIDERS as _DSH
+from .opencode.provider import PROVIDERS as _OPENCODE
 
-PROVIDERS = [*_CLAUDE, *_DESKTOP, *_ANTIGRAVITY, *_DSH]
+PROVIDERS = [*_CLAUDE, *_DESKTOP, *_ANTIGRAVITY, *_DSH, *_OPENCODE]
 
 
 def get(key):

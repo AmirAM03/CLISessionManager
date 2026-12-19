@@ -752,7 +752,7 @@ def _rewrite_cwd(src, dst, old_root, new_root):
         return 0
     old = json.dumps(os.path.normpath(old_root), ensure_ascii=False)[1:-1].encode("utf-8")
     new = json.dumps(new_root, ensure_ascii=False)[1:-1].encode("utf-8")
-    pat = re.compile(rb'("(?:cwd|relocatedCwd)":")' + re.escape(old) + rb'(?=["\\])',
+    pat = re.compile(rb'("(?:cwd|relocatedCwd)":")' + re.escape(old) + rb'(?=["\\/])',
                      re.I if st.CASE_INSENSITIVE else 0)
     n = 0
     with open(src, "rb") as fi, open(dst, "wb") as fo:

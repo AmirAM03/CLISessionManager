@@ -117,7 +117,7 @@ def message_text(event):
 def session_open(session_dir):
     """Is the session being written right now (its lock semaphore exists)?"""
     if os.name != "nt":
-        return False          # shortcut: only the Windows lock is probed; add the POSIX flock check for Linux/macOS
+        return bool(profiles.holders(os.path.join(session_dir, "session.lock")))
     import ctypes
     lock = os.path.join(os.path.abspath(session_dir), "session.lock").lower()
     name = "Local\\dsh-session-lock-" + hashlib.sha256(lock.encode("utf-8")).hexdigest()
@@ -130,7 +130,10 @@ def session_open(session_dir):
 
 
 def app_running():
-    return os.name == "nt" and bool(_image_paths(APP_EXE))
+    if os.name == "nt":
+        return bool(_image_paths(APP_EXE))
+    # shortcut: names guessed from the Windows build, check them when the app is first used on Linux or macOS
+    return any(re.sub(r"[^a-z]", "", name.lower()) in ("dsh", "deepseekharness") for _, name, _ in profiles.processes())
 
 
 def iso_now():
